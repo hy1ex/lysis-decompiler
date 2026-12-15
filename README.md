@@ -12,7 +12,7 @@ Originally written in C#.
 
 ## Building
 
-The project is now built with Cargo and Rust. The old Java sources and Gradle build files were removed.
+The project is built with Cargo and Rust.
 
 1. Install a stable Rust toolchain from [rustup.rs](https://rustup.rs/).
 2. Build an optimized binary:
@@ -34,13 +34,6 @@ On Windows:
 ```
 target\release\lysis.exe plugin.smx
 ```
-
-### Build notes
-
-- Tests use the expected outputs in `tests/**/*.out`. The `disabled` folder is skipped by the original Java test runner and is not part of the active test set.
-- GitHub Actions builds the project on every push and can be started manually from the **Actions** tab (`Build` workflow).
-- To build and publish a release manually, run the `Build` workflow with `release` enabled. Optionally set `tag`; otherwise the tag is `v<run number>`.
-- Release archives are created for Linux (`lysis-linux-x86_64.zip`) and Windows (`lysis-windows-x86_64.zip`).
 
 ## Changes in this fork
 * Ported the decompiler from Java to Rust
