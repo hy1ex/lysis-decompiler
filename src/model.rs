@@ -300,59 +300,6 @@ pub fn spopcode_from_u32(v: u32) -> SPOpcode {
     ALL[v as usize]
 }
 
-pub fn condition_to_jump(spop: SPOpcode, on_true: bool) -> SPOpcode {
-    use SPOpcode::*;
-    match spop {
-        sleq => {
-            if on_true { jsleq } else { jsgrtr }
-        }
-        sless => {
-            if on_true { jsless } else { jsgeq }
-        }
-        sgrtr => {
-            if on_true { jsgrtr } else { jsleq }
-        }
-        sgeq => {
-            if on_true { jsgeq } else { jsless }
-        }
-        eq => {
-            if on_true { jeq } else { jneq }
-        }
-        neq => {
-            if on_true { jneq } else { jeq }
-        }
-        not => {
-            if on_true { jzer } else { jnz }
-        }
-        _ => {
-            panic!("null");
-        }
-    }
-}
-
-pub fn invert_spop(spop: SPOpcode) -> SPOpcode {
-    use SPOpcode::*;
-    match spop {
-        jsleq => jsgrtr,
-        jsless => jsgeq,
-        jsgrtr => jsleq,
-        jsgeq => jsless,
-        jeq => jneq,
-        jneq => jeq,
-        jnz => jzer,
-        jzer => jnz,
-        sleq => sgrtr,
-        sless => sgeq,
-        sgrtr => sleq,
-        sgeq => sless,
-        eq => neq,
-        neq => eq,
-        _ => {
-            panic!("null");
-        }
-    }
-}
-
 // ---------------- lstructure ----------------
 
 pub struct Tag {

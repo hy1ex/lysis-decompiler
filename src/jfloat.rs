@@ -65,12 +65,6 @@ struct Big {
 }
 
 impl Big {
-    fn zero() -> Big {
-        Big { v: Vec::new() }
-    }
-    fn is_zero(&self) -> bool {
-        self.v.is_empty()
-    }
     fn trim(&mut self) {
         while let Some(&0) = self.v.last() {
             self.v.pop();
@@ -363,7 +357,7 @@ fn dtoa(bin_exp_in: i32, fract_bits_in: i64, n_significant_bits: i32, is_compati
     let mut digits: Vec<u8> = Vec::new();
     let mut low: bool;
     let mut high: bool;
-    let mut low_digit_difference: i64;
+    let low_digit_difference: i64;
 
     if b_bits < 64 && ten_s_bits < 64 {
         if b_bits < 32 && ten_s_bits < 32 {

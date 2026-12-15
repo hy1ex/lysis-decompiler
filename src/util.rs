@@ -29,36 +29,6 @@ pub fn to_single(b: &[u8], off: usize) -> f32 {
     f32::from_bits(be)
 }
 
-pub fn to_uint64(b: &[u8], mut off: usize) -> u64 {
-    let mut r: u64 = 0;
-    let mut i = 0;
-    while i <= 56 {
-        r |= ((b[off] as u64) & 0xff) << i;
-        off += 1;
-        i += 8;
-    }
-    r
-}
-
-// GetBytes(int) / GetBytes(long): big-endian 4 bytes.
-pub fn get_bytes_i32(value: i32) -> [u8; 4] {
-    [
-        ((value >> 24) & 0xff) as u8,
-        ((value >> 16) & 0xff) as u8,
-        ((value >> 8) & 0xff) as u8,
-        (value & 0xff) as u8,
-    ]
-}
-
-pub fn get_bytes_i64(value: i64) -> [u8; 4] {
-    [
-        ((value >> 24) & 0xff) as u8,
-        ((value >> 16) & 0xff) as u8,
-        ((value >> 8) & 0xff) as u8,
-        (value & 0xff) as u8,
-    ]
-}
-
 pub struct Reader<'a> {
     pub data: &'a [u8],
     pub pos: usize,
@@ -79,11 +49,6 @@ impl<'a> Reader<'a> {
     pub fn read_byte(&mut self) -> i8 {
         let v = self.data[self.pos] as i8;
         self.pos += 1;
-        v
-    }
-    pub fn read_bytes(&mut self, n: usize) -> Vec<u8> {
-        let v = self.data[self.pos..self.pos + n].to_vec();
-        self.pos += n;
         v
     }
     pub fn skip(&mut self, n: usize) {
@@ -109,17 +74,6 @@ impl<'a> Reader<'a> {
         self.pos += 2;
         v
     }
-    pub fn read_cstring(&mut self) -> Vec<u8> {
-        let mut out = Vec::new();
-        loop {
-            let b = self.read_byte();
-            if b == 0 {
-                break;
-            }
-            out.push(b as u8);
-        }
-        out
-    }
 }
 
 // Java String.split("%")-like helper (drops trailing empty strings).
@@ -137,10 +91,6 @@ pub fn split_percent(s: &str) -> Vec<&str> {
 
 pub fn is_valid_code_point(v: i32) -> bool {
     v >= 0 && v <= 0x10FFFF
-}
-
-pub fn java_hex(v: i64) -> String {
-    format!("{:x}", v as u64)
 }
 
 // Java regex: ^\.\d+\.(\d+)(.)(\d+)$

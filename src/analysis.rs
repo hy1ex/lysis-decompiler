@@ -1,7 +1,6 @@
 use crate::model::*;
 use crate::nodes::*;
 use crate::types::{CellType, PawnType, TypeSet, TypeUnit, TypeUnitKind};
-use std::cell::RefCell;
 use std::rc::Rc;
 
 pub fn expect_op(n: &NodeRef, i: usize) -> NodeRef {
@@ -688,7 +687,7 @@ pub fn handle_memcopys(graph: &NodeGraph) {
     }
 }
 
-fn analyze_heap_node(block: &NodeBlockRef, node: &NodeRef) -> bool {
+fn analyze_heap_node(_block: &NodeBlockRef, node: &NodeRef) -> bool {
     let uses = node_uses(node);
     if uses.len() == 2 {
         let last_use = uses[1].clone();

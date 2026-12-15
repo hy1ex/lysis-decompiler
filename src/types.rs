@@ -494,15 +494,6 @@ impl<'a> TypeDecoder<'a> {
         }
         Ok(Rc::new(func))
     }
-    fn decode_typeset(&mut self) -> Result<Rc<RttiType>, String> {
-        let mut typeset = RttiType::new(TypeFlag::TYPESET);
-        let count = self.decode_uint32()?;
-        for _ in 0..count {
-            let a = self.decode_new()?;
-            typeset.arguments.push(a);
-        }
-        Ok(Rc::new(typeset))
-    }
     fn decode(&mut self) -> Result<Rc<RttiType>, String> {
         self.is_const = self.match_flag(TypeFlag::CONST)? || self.is_const;
         let type_flag = self.read_byte()? as u8;
@@ -560,10 +551,6 @@ impl TypeBuilder {
     pub fn function_from_offset(rtti_data: &[u8], offset: usize) -> Result<Rc<RttiType>, String> {
         let mut d = TypeDecoder { data: rtti_data, pos: offset, is_const: false };
         d.decode_function()
-    }
-    pub fn typeset_from_offset(rtti_data: &[u8], offset: usize) -> Result<Rc<RttiType>, String> {
-        let mut d = TypeDecoder { data: rtti_data, pos: offset, is_const: false };
-        d.decode_typeset()
     }
 }
 

@@ -338,7 +338,6 @@ impl MethodParser {
             }
             sysreq_c => {
                 let index = self.read_uint32() as usize;
-                let pre_peep = self.pc;
                 let next_op = self.read_op();
                 let next_value = self.read_int32();
                 let last_val = {

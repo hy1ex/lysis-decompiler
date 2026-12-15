@@ -1,7 +1,6 @@
 use crate::model::*;
 use crate::nodes::*;
 use crate::pawnfile::PawnFile;
-use crate::util::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -829,10 +828,6 @@ impl NodeBuilder {
                     }
                     let label = new_label(uins.pc);
                     nb_add(block, &label);
-                }
-                other => {
-                    return Err(format!("unhandled opcode {:?}", uins.op()));
-                    let _ = other;
                 }
             }
         }

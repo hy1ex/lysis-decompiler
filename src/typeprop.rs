@@ -369,7 +369,7 @@ impl<'a> BackwardTypePropagation<'a> {
         }
     }
 
-    fn visit_constant(&self, block: &NodeBlockRef, node: &NodeRef) {
+    fn visit_constant(&self, _block: &NodeBlockRef, node: &NodeRef) {
         let mut replacement: Option<NodeRef> = None;
         if node_type_set_num(node) == 1 {
             let tu = node_type_set_0(node);

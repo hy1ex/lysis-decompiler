@@ -182,10 +182,6 @@ pub fn node_get_operand(n: &NodeRef, i: usize) -> Option<NodeRef> {
     n.borrow().operands.get(i).cloned().flatten()
 }
 
-pub fn node_operands(n: &NodeRef) -> Vec<Option<NodeRef>> {
-    n.borrow().operands.clone()
-}
-
 pub fn node_init_operand(n: &NodeRef, i: usize, child: Option<NodeRef>) {
     if let Some(c) = &child {
         c.borrow_mut().uses.push(DUse { node: n.clone(), index: i });
@@ -268,14 +264,6 @@ pub fn node_prev(n: &NodeRef) -> Option<NodeRef> {
     n.borrow().prev.clone()
 }
 
-pub fn node_next_set(n: &NodeRef, v: Option<NodeRef>) {
-    n.borrow_mut().next = v;
-}
-
-pub fn node_prev_set(n: &NodeRef, v: Option<NodeRef>) {
-    n.borrow_mut().prev = v;
-}
-
 pub fn node_idempotent(n: &NodeRef) -> bool {
     !matches!(
         n.borrow().kind,
@@ -297,10 +285,6 @@ pub fn node_idempotent(n: &NodeRef) -> bool {
 
 pub fn node_guard(n: &NodeRef) -> bool {
     matches!(n.borrow().kind, DKind::BoundsCheck { .. })
-}
-
-pub fn node_control_flow(n: &NodeRef) -> bool {
-    matches!(n.borrow().kind, DKind::Jump { .. } | DKind::JumpCondition { .. } | DKind::Return | DKind::Switch { .. })
 }
 
 pub fn node_set_used_as_array_index(n: &NodeRef) {
@@ -546,12 +530,6 @@ pub fn constant_value(n: &NodeRef) -> i64 {
         _ => panic!("not constant"),
     }
 }
-pub fn constant_raw_value(n: &NodeRef) -> i64 {
-    match &n.borrow().kind {
-        DKind::Constant { value, .. } => *value,
-        _ => panic!("not constant"),
-    }
-}
 pub fn constant_pc(n: &NodeRef) -> i64 {
     match &n.borrow().kind {
         DKind::Constant { pc, .. } => *pc,
@@ -588,12 +566,6 @@ pub fn function_node_func(n: &NodeRef) -> Option<FuncRef> {
         _ => None,
     }
 }
-pub fn function_node_pc(n: &NodeRef) -> i64 {
-    match &n.borrow().kind {
-        DKind::Function { pc, .. } => *pc,
-        _ => panic!("not function node"),
-    }
-}
 pub fn inline_array_addr(n: &NodeRef) -> i64 {
     match &n.borrow().kind {
         DKind::InlineArray { address, .. } => *address,
@@ -604,12 +576,6 @@ pub fn inline_array_size(n: &NodeRef) -> i64 {
     match &n.borrow().kind {
         DKind::InlineArray { size, .. } => *size,
         _ => panic!("not inline array"),
-    }
-}
-pub fn boundscheck_amount(n: &NodeRef) -> i64 {
-    match &n.borrow().kind {
-        DKind::BoundsCheck { amount } => *amount,
-        _ => 0,
     }
 }
 pub fn incdec_amount(n: &NodeRef) -> i64 {
@@ -634,12 +600,6 @@ pub fn unary_spop(n: &NodeRef) -> SPOpcode {
     match &n.borrow().kind {
         DKind::Unary { spop } => *spop,
         _ => panic!("not unary"),
-    }
-}
-pub fn arrayref_shift(n: &NodeRef) -> i64 {
-    match &n.borrow().kind {
-        DKind::ArrayRef { shift } => *shift,
-        _ => panic!("not arrayref"),
     }
 }
 pub fn store_spop(n: &NodeRef) -> SPOpcode {
@@ -677,26 +637,10 @@ pub fn jump_target(n: &NodeRef) -> Option<NodeBlockRef> {
         _ => None,
     }
 }
-pub fn jump_set_break(n: &NodeRef) {
-    if let DKind::Jump { is_break, .. } = &mut n.borrow_mut().kind {
-        *is_break = true;
-    }
-}
-pub fn jump_is_break(n: &NodeRef) -> bool {
-    match &n.borrow().kind {
-        DKind::Jump { is_break, .. } => *is_break,
-        _ => false,
-    }
-}
 pub fn jcc_spop(n: &NodeRef) -> SPOpcode {
     match &n.borrow().kind {
         DKind::JumpCondition { spop, .. } => *spop,
         _ => panic!("not jcc"),
-    }
-}
-pub fn jcc_set_spop(n: &NodeRef, op: SPOpcode) {
-    if let DKind::JumpCondition { spop, .. } = &mut n.borrow_mut().kind {
-        *spop = op;
     }
 }
 pub fn jcc_true_target(n: &NodeRef) -> Option<NodeBlockRef> {
@@ -711,46 +655,9 @@ pub fn jcc_false_target(n: &NodeRef) -> Option<NodeBlockRef> {
         _ => None,
     }
 }
-pub fn jcc_join_target(n: &NodeRef) -> Option<NodeBlockRef> {
-    match &n.borrow().kind {
-        DKind::JumpCondition { join_target, .. } => join_target.clone(),
-        _ => None,
-    }
-}
-pub fn jcc_set_true_target(n: &NodeRef, b: NodeBlockRef) {
-    if let DKind::JumpCondition { true_target, .. } = &mut n.borrow_mut().kind {
-        *true_target = Some(b);
-    }
-}
-pub fn jcc_set_false_target(n: &NodeRef, b: NodeBlockRef) {
-    if let DKind::JumpCondition { false_target, .. } = &mut n.borrow_mut().kind {
-        *false_target = Some(b);
-    }
-}
-pub fn jcc_set_join_target(n: &NodeRef, b: Option<NodeBlockRef>) {
-    if let DKind::JumpCondition { join_target, .. } = &mut n.borrow_mut().kind {
-        *join_target = b;
-    }
-}
-pub fn jcc_rewrite(n: &NodeRef, spop: SPOpcode, node: Option<NodeRef>) {
-    jcc_set_spop(n, spop);
-    node_replace_operand(n, 0, node);
-}
 pub fn switch_default_case(n: &NodeRef) -> LBlockRef {
     match &n.borrow().kind {
         DKind::Switch { default_case, .. } => default_case.clone(),
-        _ => panic!("not switch"),
-    }
-}
-pub fn switch_num_cases(n: &NodeRef) -> usize {
-    match &n.borrow().kind {
-        DKind::Switch { cases, .. } => cases.len(),
-        _ => 0,
-    }
-}
-pub fn switch_get_case(n: &NodeRef, i: usize) -> SwitchCase {
-    match &n.borrow().kind {
-        DKind::Switch { cases, .. } => cases[i].clone(),
         _ => panic!("not switch"),
     }
 }
@@ -763,12 +670,6 @@ pub fn switch_cases(n: &NodeRef) -> Vec<SwitchCase> {
 pub fn label_label(n: &NodeRef) -> String {
     match &n.borrow().kind {
         DKind::Label { address } => format!("Label_{:X}", *address as u64),
-        _ => panic!("not label"),
-    }
-}
-pub fn label_address(n: &NodeRef) -> i64 {
-    match &n.borrow().kind {
-        DKind::Label { address } => *address,
         _ => panic!("not label"),
     }
 }
@@ -853,12 +754,6 @@ pub fn nb_last(block: &NodeBlockRef) -> NodeRef {
     let res = { let sb = s.borrow(); sb.prev.clone() };
     res.expect("sentinel prev")
 }
-pub fn nb_stack(block: &NodeBlockRef) -> Option<AbstractStack> {
-    block.borrow().stack.clone()
-}
-pub fn nb_set_stack(block: &NodeBlockRef, stack: AbstractStack) {
-    block.borrow_mut().stack = Some(stack);
-}
 
 pub fn nb_inherit(block: &NodeBlockRef, graph: &LGraph, other: Option<&NodeBlockRef>) {
     if let Some(other_b) = other {
@@ -868,7 +763,7 @@ pub fn nb_inherit(block: &NodeBlockRef, graph: &LGraph, other: Option<&NodeBlock
             if other_stack.is_none() { panic!("null"); }
             block.borrow_mut().stack = other_stack;
         } else {
-            NodeBlock_ref_inherit_join(block, other_b);
+            node_block_ref_inherit_join(block, other_b);
         }
     } else {
         let lir_pc = block.borrow().lir.borrow().pc;
@@ -884,7 +779,7 @@ pub fn nb_inherit(block: &NodeBlockRef, graph: &LGraph, other: Option<&NodeBlock
     }
 }
 
-fn NodeBlock_ref_inherit_join(block: &NodeBlockRef, other: &NodeBlockRef) {
+fn node_block_ref_inherit_join(block: &NodeBlockRef, other: &NodeBlockRef) {
     let other_stack = other.borrow().stack.clone().expect("null");
     for reg in [Register::Pri, Register::Alt] {
         let value = if reg == Register::Pri { other_stack.pri.clone() } else { other_stack.alt.clone() };

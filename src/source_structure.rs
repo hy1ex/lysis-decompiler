@@ -2,7 +2,6 @@ use crate::block_analysis as ba;
 use crate::model::*;
 use crate::nodes::*;
 use crate::structure::*;
-use std::cell::RefCell;
 use std::rc::Rc;
 
 fn lir_of(b: &NodeBlockRef) -> LBlockRef {
