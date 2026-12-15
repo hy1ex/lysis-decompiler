@@ -1,0 +1,101 @@
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Create a GitHub release with the built binaries
+        required: false
+        type: boolean
+        default: false
+      tag:
+        description: Release tag (used when release is enabled; defaults to v<run number>)
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: lysis-linux-x86_64
+            archive: lysis-linux-x86_64.zip
+          - os: windows-latest
+            artifact: lysis-windows-x86_64
+            archive: lysis-windows-x86_64.zip
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package Linux binary
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          cp target/release/lysis dist/lysis
+          cp README.md dist/README.md
+          cd dist
+          zip -r ../lysis-linux-x86_64.zip .
+
+      - name: Package Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\release\lysis.exe dist\lysis.exe
+          Copy-Item README.md dist\README.md
+          Compress-Archive -Path dist\* -DestinationPath lysis-windows-x86_64.zip
+
+      - name: Upload Linux artifact
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: lysis-linux-x86_64.zip
+          if-no-files-found: error
+
+      - name: Upload Windows artifact
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: lysis-windows-x86_64.zip
+          if-no-files-found: error
+
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.release
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || format('v{0}', github.run_number) }}
+          name: ${{ inputs.tag || format('v{0}', github.run_number) }}
+          files: dist/*.zip
+          generate_release_notes: true

@@ -1,0 +1,15 @@
+[package]
+name = "lysis"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "lysis"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = "1.0"
+regex = "1.10"
+
+[profile.release]
+opt-level = 2

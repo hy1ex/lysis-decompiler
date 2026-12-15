@@ -1,18 +1,49 @@
 lysis-decompiler
 ==========
 
+![Build](https://github.com/hy1ex/lysis-decompiler/actions/workflows/build.yml/badge.svg)
+
 Lysis - SourceMod .smx decompiler
 
-This is a futher improved Rust port of peace-maker's improved Java port of BAILOPAN's sourcepawn decompiler [Lysis](https://forums.alliedmods.net/showthread.php?t=170898).
-Originally written C#.
+This is a further improved Rust port of peace-maker's improved Java port of BAILOPAN's sourcepawn decompiler [Lysis](https://forums.alliedmods.net/showthread.php?t=170898).
+Originally written in C#.
 
-~~[Original repository](https://hg.alliedmods.net/users/dvander_alliedmods.net/lysis/)~~ (No longer avaliable)
+~~[Original repository](https://hg.alliedmods.net/users/dvander_alliedmods.net/lysis/)~~ (No longer available)
 
 ## Building
-~~This project uses Gradle to build. Run `gradlew jar` to download all dependencies and build a runnable jar which will be located in `build/libs`.
-Run `gradlew eclipse` to generate an eclipse project for editing.~~ (Java version build method, rust work in progress)
+
+The project is now built with Cargo and Rust. The old Java sources and Gradle build files were removed.
+
+1. Install a stable Rust toolchain from [rustup.rs](https://rustup.rs/).
+2. Build an optimized binary:
+
+```
+cargo build --release --locked
+```
+
+The binary is written to `target/release/lysis` on Linux and `target/release/lysis.exe` on Windows.
+
+Run the decompiler with a `.smx`, `.amxx`, or `.amx` file:
+
+```
+./target/release/lysis plugin.smx
+```
+
+On Windows:
+
+```
+target\release\lysis.exe plugin.smx
+```
+
+### Build notes
+
+- Tests use the expected outputs in `tests/**/*.out`. The `disabled` folder is skipped by the original Java test runner and is not part of the active test set.
+- GitHub Actions builds the project on every push and can be started manually from the **Actions** tab (`Build` workflow).
+- To build and publish a release manually, run the `Build` workflow with `release` enabled. Optionally set `tag`; otherwise the tag is `v<run number>`.
+- Release archives are created for Linux (`lysis-linux-x86_64.zip`) and Windows (`lysis-windows-x86_64.zip`).
 
 ## Changes in this fork
+* Ported the decompiler from Java to Rust
 * Support for new opcodes
   * genarray / genarray_z (dynamic arrays)
     * tracker_pop_setheap
