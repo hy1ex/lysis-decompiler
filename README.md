@@ -1,16 +1,16 @@
-lysis-java
+lysis-decompiler
 ==========
 
 Lysis - SourceMod .smx decompiler
 
-This is an improved Java port of BAILOPAN's sourcepawn decompiler [Lysis](https://forums.alliedmods.net/showthread.php?t=170898).
+This is a futher improved Rust port of peace-maker's improved Java port of BAILOPAN's sourcepawn decompiler [Lysis](https://forums.alliedmods.net/showthread.php?t=170898).
 Originally written C#.
 
-[Original repository](https://hg.alliedmods.net/users/dvander_alliedmods.net/lysis/)
+~~[Original repository](https://hg.alliedmods.net/users/dvander_alliedmods.net/lysis/)~~ (No longer avaliable)
 
 ## Building
-This project uses Gradle to build. Run `gradlew jar` to download all dependencies and build a runnable jar which will be located in `build/libs`.
-Run `gradlew eclipse` to generate an eclipse project for editing.
+~~This project uses Gradle to build. Run `gradlew jar` to download all dependencies and build a runnable jar which will be located in `build/libs`.
+Run `gradlew eclipse` to generate an eclipse project for editing.~~ (Java version build method, rust work in progress)
 
 ## Changes in this fork
 * Support for new opcodes
@@ -45,5 +45,3 @@ Run `gradlew eclipse` to generate an eclipse project for editing.
 * Display variables correctly which are only used once
 
 And probably more..
-
-[Try it in your browser!](http://headlinedev.xyz/lysis/)
