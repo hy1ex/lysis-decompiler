@@ -18,6 +18,10 @@ pub enum FileKind {
         rtti_data: Option<Vec<u8>>,
         string_ranges: Vec<AddressRange>,
         enums: Option<Vec<String>>,
+        typedefs: Option<Vec<String>>,
+        typesets: Option<Vec<String>>,
+        classdefs: Option<Vec<String>>,
+        enumstructs: Option<Vec<String>>,
     },
     Amxx {
         allvars: Option<Vec<VarRef>>,
@@ -96,6 +100,33 @@ fn read_string(bytes: &[u8], offset: i64) -> String {
         count += 1;
     }
     String::from_utf8_lossy(&bytes[offset as usize..count]).into_owned()
+}
+
+fn parse_rtti_name_table(
+    binary: &[u8],
+    sc: &Section,
+    names_offset: i64,
+    name_field_offset: usize,
+) -> Result<Vec<String>, String> {
+    let start = sc.dataoffs as usize;
+    let end = start + sc.size as usize;
+    let mut br = Reader::new_at(&binary[start..end], 0);
+    let _headersize = br.read_u32();
+    let rowsize = br.read_u32() as usize;
+    let rowcount = br.read_u32() as usize;
+    let mut names = Vec::with_capacity(rowcount);
+    for _ in 0..rowcount {
+        if name_field_offset > 0 {
+            br.skip(name_field_offset);
+        }
+        let nameoffs = br.read_u32() as i64;
+        names.push(read_string(binary, names_offset + nameoffs));
+        let consumed = name_field_offset + 4;
+        if rowsize > consumed {
+            br.skip(rowsize - consumed);
+        }
+    }
+    Ok(names)
 }
 
 fn read_string_ex(bytes: &[u8], offset: i64, maxread: i64) -> String {
@@ -594,6 +625,26 @@ impl PawnFile {
         String::new()
     }
 
+    pub fn get_rtti_name(&self, flag: u8, index: usize) -> String {
+        let list = match &self.kind {
+            FileKind::SourcePawn { typedefs, typesets, classdefs, enumstructs, enums, .. } => match flag {
+                crate::types::TypeFlag::ENUM => enums.as_ref(),
+                crate::types::TypeFlag::TYPEDEF => typedefs.as_ref(),
+                crate::types::TypeFlag::TYPESET => typesets.as_ref(),
+                crate::types::TypeFlag::CLASSDEF => classdefs.as_ref(),
+                crate::types::TypeFlag::ENUM_STRUCT => enumstructs.as_ref(),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(names) = list {
+            if index < names.len() {
+                return names[index].clone();
+            }
+        }
+        String::new()
+    }
+
     pub fn is_maybe_string(&self, mut address: i64) -> bool {
         if !self.is_valid_data_address(address) {
             return false;
@@ -985,12 +1036,36 @@ fn parse_sourcepawn(binary_in: Vec<u8>) -> Result<PawnFile, String> {
                     ranges.push(AddressRange { start: pv.address, end: pv.address + 16 });
                 }
             }
-            file.kind = FileKind::SourcePawn { rtti_data: None, string_ranges: ranges, enums: None };
+            file.kind = FileKind::SourcePawn {
+                rtti_data: None,
+                string_ranges: ranges,
+                enums: None,
+                typedefs: None,
+                typesets: None,
+                classdefs: None,
+                enumstructs: None,
+            };
         } else {
-            file.kind = FileKind::SourcePawn { rtti_data: None, string_ranges: Vec::new(), enums: None };
+            file.kind = FileKind::SourcePawn {
+                rtti_data: None,
+                string_ranges: Vec::new(),
+                enums: None,
+                typedefs: None,
+                typesets: None,
+                classdefs: None,
+                enumstructs: None,
+            };
         }
     } else {
-        file.kind = FileKind::SourcePawn { rtti_data: None, string_ranges: Vec::new(), enums: None };
+        file.kind = FileKind::SourcePawn {
+            rtti_data: None,
+            string_ranges: Vec::new(),
+            enums: None,
+            typedefs: None,
+            typesets: None,
+            classdefs: None,
+            enumstructs: None,
+        };
     }
 
     if let Some(sc) = sections.get(".natives").cloned() {
@@ -1346,6 +1421,27 @@ fn parse_sourcepawn(binary_in: Vec<u8>) -> Result<PawnFile, String> {
         }
         if let FileKind::SourcePawn { enums: e, .. } = &mut file.kind {
             *e = Some(enums);
+        }
+    }
+
+    let rtti_name_tables: [(&str, u8, usize); 4] = [
+        ("rtti.typedefs", crate::types::TypeFlag::TYPEDEF, 0),
+        ("rtti.typesets", crate::types::TypeFlag::TYPESET, 0),
+        ("rtti.classdefs", crate::types::TypeFlag::CLASSDEF, 4),
+        ("rtti.enumstructs", crate::types::TypeFlag::ENUM_STRUCT, 0),
+    ];
+    for (section_name, flag, name_field_offset) in rtti_name_tables {
+        if let Some(sc) = sections.get(section_name).cloned() {
+            let names = parse_rtti_name_table(&binary, &sc, names_offset as i64, name_field_offset)?;
+            if let FileKind::SourcePawn { typedefs, typesets, classdefs, enumstructs, .. } = &mut file.kind {
+                match flag {
+                    crate::types::TypeFlag::TYPEDEF => *typedefs = Some(names),
+                    crate::types::TypeFlag::TYPESET => *typesets = Some(names),
+                    crate::types::TypeFlag::CLASSDEF => *classdefs = Some(names),
+                    crate::types::TypeFlag::ENUM_STRUCT => *enumstructs = Some(names),
+                    _ => {}
+                }
+            }
         }
     }
 

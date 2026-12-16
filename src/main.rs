@@ -20,7 +20,7 @@ use crate::nodebuilder::NodeBuilder;
 use crate::nodes::NodeGraph;
 use crate::pawnfile::PawnFile;
 use crate::source_structure::SourceStructureBuilder;
-use crate::sourcebuilder::SourceBuilder;
+use crate::sourcebuilder::{OutputSyntax, SourceBuilder};
 use crate::typeprop::{BackwardTypePropagation, ForwardTypePropagation};
 use std::cell::RefCell;
 use std::io::Write;
@@ -155,18 +155,64 @@ pub fn dump_method(
     Ok(())
 }
 
+fn usage() {
+    eprintln!("usage: lysis [--syntax old|modern] <file.smx> or <file.amxx> or <file.amx>");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() < 2 {
-        eprintln!("usage: <file.smx> or <file.amxx> or <file.amx>");
-        return;
+    let mut syntax = OutputSyntax::Modern;
+    let mut path: Option<String> = None;
+    let mut i = 1;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--syntax" {
+            i += 1;
+            if i >= args.len() {
+                usage();
+                return;
+            }
+            match OutputSyntax::parse(&args[i]) {
+                Some(s) => syntax = s,
+                None => {
+                    eprintln!("unknown syntax mode: {}", args[i]);
+                    usage();
+                    return;
+                }
+            }
+        } else if let Some(value) = arg.strip_prefix("--syntax=") {
+            match OutputSyntax::parse(value) {
+                Some(s) => syntax = s,
+                None => {
+                    eprintln!("unknown syntax mode: {}", value);
+                    usage();
+                    return;
+                }
+            }
+        } else if arg.starts_with("--") {
+            eprintln!("unknown option: {}", arg);
+            usage();
+            return;
+        } else if path.is_none() {
+            path = Some(arg.clone());
+        } else {
+            usage();
+            return;
+        }
+        i += 1;
     }
+    let path = match path {
+        Some(p) => p,
+        None => {
+            usage();
+            return;
+        }
+    };
 
     // Suppress Rust panic backtraces on stderr; errors are printed to stdout below.
     std::panic::set_hook(Box::new(|_| {}));
 
-    let path = &args[1];
-    let pf = match PawnFile::from_file(path) {
+    let pf = match PawnFile::from_file(&path) {
         Ok(f) => f,
         Err(e) => {
             eprintln!("{}", e);
@@ -194,7 +240,7 @@ fn main() {
         i += 1;
     }
 
-    let mut source = SourceBuilder::new(file.clone());
+    let mut source = SourceBuilder::with_syntax(file.clone(), syntax);
     if let Err(e) = source.write_globals() {
         eprintln!("{}", e);
     }

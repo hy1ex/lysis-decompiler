@@ -422,6 +422,62 @@ impl RttiType {
     }
 }
 
+pub fn format_modern_tag_type(tag: Option<&TagRef>) -> String {
+    match tag {
+        None => "int".to_string(),
+        Some(t) => match t.name.as_str() {
+            "_" => "int".to_string(),
+            "Float" => "float".to_string(),
+            "bool" => "bool".to_string(),
+            "String" => "char".to_string(),
+            "void" => "void".to_string(),
+            "any" => "any".to_string(),
+            name => name.to_string(),
+        },
+    }
+}
+
+pub fn format_modern_rtti_type<F>(rt: &RttiType, resolve: &F) -> String
+where
+    F: Fn(u8, u64) -> Option<String>,
+{
+    let mut current = Rc::new(rt.clone());
+    while current.is_array_type() {
+        match current.get_inner_type() {
+            Some(inner) => current = inner,
+            None => break,
+        }
+    }
+    let mut name = match current.typeflag {
+        TypeFlag::BOOL => "bool".to_string(),
+        TypeFlag::INT32 => "int".to_string(),
+        TypeFlag::FLOAT32 => "float".to_string(),
+        TypeFlag::CHAR8 => "char".to_string(),
+        TypeFlag::ANY => "any".to_string(),
+        TypeFlag::TOP_FUNCTION => "Function".to_string(),
+        TypeFlag::VOID => "void".to_string(),
+        TypeFlag::ENUM => resolve(TypeFlag::ENUM, current.data)
+            .unwrap_or_else(|| format!("<enum {}>", current.data)),
+        TypeFlag::TYPEDEF => resolve(TypeFlag::TYPEDEF, current.data)
+            .unwrap_or_else(|| format!("<typedef {}>", current.data)),
+        TypeFlag::TYPESET => resolve(TypeFlag::TYPESET, current.data)
+            .unwrap_or_else(|| format!("<typeset {}>", current.data)),
+        TypeFlag::CLASSDEF => resolve(TypeFlag::CLASSDEF, current.data)
+            .unwrap_or_else(|| format!("<classdef {}>", current.data)),
+        TypeFlag::ENUM_STRUCT => resolve(TypeFlag::ENUM_STRUCT, current.data)
+            .unwrap_or_else(|| format!("<enumstruct {}>", current.data)),
+        TypeFlag::FUNCTION => match current.get_inner_type() {
+            Some(inner) => format_modern_rtti_type(&inner, resolve),
+            None => "Function".to_string(),
+        },
+        _ => "int".to_string(),
+    };
+    if rt.is_const || current.is_const {
+        name = format!("const {}", name);
+    }
+    name
+}
+
 struct TypeDecoder<'a> {
     data: &'a [u8],
     pos: usize,
