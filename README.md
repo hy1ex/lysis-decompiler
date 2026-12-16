@@ -5,7 +5,7 @@ lysis-decompiler
 
 Lysis - SourceMod .smx decompiler
 
-This is a further improved Rust port of peace-maker's improved Java port of BAILOPAN's sourcepawn decompiler [Lysis](https://forums.alliedmods.net/showthread.php?t=170898).
+This is a further improved Rust port of peace-maker's improved [Java](https://github.com/peace-maker/lysis-java) port of BAILOPAN's sourcepawn decompiler [Lysis](https://forums.alliedmods.net/showthread.php?t=170898).
 Originally written in C#.
 
 ~~[Original repository](https://hg.alliedmods.net/users/dvander_alliedmods.net/lysis/)~~ (No longer available)
