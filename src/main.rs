@@ -265,9 +265,10 @@ fn main() {
                 source.reset();
             }
         }
-        println!();
+        source.end_function();
         i += 1;
     }
+    source.finish();
 
     let _ = std::io::stdout().flush();
 }

@@ -29,11 +29,34 @@ pub struct SourceBuilder {
     pub file: Rc<RefCell<PawnFile>>,
     pub indent: String,
     pub syntax: OutputSyntax,
+    methodmap_class: Option<String>,
+    methodmap_property: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MethodmapMemberKind {
+    Method,
+    PropertyGet,
+    PropertySet,
+}
+
+struct MethodmapMemberInfo {
+    class: String,
+    name: String,
+    property: Option<String>,
+    kind: MethodmapMemberKind,
+    is_static: bool,
 }
 
 impl SourceBuilder {
     pub fn new(file: Rc<RefCell<PawnFile>>) -> SourceBuilder {
-        SourceBuilder { file, indent: String::new(), syntax: OutputSyntax::Old }
+        SourceBuilder {
+            file,
+            indent: String::new(),
+            syntax: OutputSyntax::Old,
+            methodmap_class: None,
+            methodmap_property: None,
+        }
     }
     pub fn with_syntax(file: Rc<RefCell<PawnFile>>, syntax: OutputSyntax) -> SourceBuilder {
         let mut sb = SourceBuilder::new(file);
@@ -42,6 +65,127 @@ impl SourceBuilder {
     }
     pub fn reset(&mut self) {
         self.indent.clear();
+    }
+
+    pub fn end_function(&mut self) {
+        if self.methodmap_class.is_none() {
+            println!();
+        }
+    }
+
+    pub fn finish(&mut self) {
+        self.close_methodmap();
+    }
+
+    fn close_methodmap_property(&mut self) {
+        if self.methodmap_property.take().is_some() {
+            self.decrease_indent();
+            self.output_line("}");
+        }
+    }
+
+    fn close_methodmap(&mut self) {
+        self.close_methodmap_property();
+        if self.methodmap_class.take().is_some() {
+            self.decrease_indent();
+            self.output_line("}");
+            println!();
+        }
+    }
+
+    fn open_methodmap_class(&mut self, class: &str) {
+        if self.methodmap_class.as_deref() != Some(class) {
+            self.close_methodmap();
+            self.output_line(&format!("methodmap {}", class));
+            self.output_line("{");
+            self.increase_indent();
+            self.methodmap_class = Some(class.to_string());
+        }
+    }
+
+    fn open_methodmap_property(&mut self, class: &str, prop: &str, prop_type: &str) {
+        self.open_methodmap_class(class);
+        if self.methodmap_property.as_deref() != Some(prop) {
+            self.close_methodmap_property();
+            self.output_line(&format!("property {} {}", prop_type, prop));
+            self.output_line("{");
+            self.increase_indent();
+            self.methodmap_property = Some(prop.to_string());
+        }
+    }
+
+    fn methodmap_member_info(&self, f: &FuncRef) -> Option<MethodmapMemberInfo> {
+        let name = f.borrow().name().to_string();
+        let (class, rest) = name.split_once('.')?;
+        if class.is_empty() || rest.is_empty() {
+            return None;
+        }
+        if let Some(prop) = rest.strip_suffix(".get") {
+            if prop.is_empty() {
+                return None;
+            }
+            return Some(MethodmapMemberInfo {
+                class: class.to_string(),
+                name: prop.to_string(),
+                property: Some(prop.to_string()),
+                kind: MethodmapMemberKind::PropertyGet,
+                is_static: false,
+            });
+        }
+        if let Some(prop) = rest.strip_suffix(".set") {
+            if prop.is_empty() {
+                return None;
+            }
+            return Some(MethodmapMemberInfo {
+                class: class.to_string(),
+                name: prop.to_string(),
+                property: Some(prop.to_string()),
+                kind: MethodmapMemberKind::PropertySet,
+                is_static: false,
+            });
+        }
+        let is_static = match f.borrow().args().and_then(|a| a.first()) {
+            Some(first) => self.methodmap_type_name(first).map(|t| t != class).unwrap_or(true),
+            None => true,
+        };
+        Some(MethodmapMemberInfo {
+            class: class.to_string(),
+            name: rest.to_string(),
+            property: None,
+            kind: MethodmapMemberKind::Method,
+            is_static,
+        })
+    }
+
+    fn write_methodmap_signature(&self, f: &FuncRef, info: &MethodmapMemberInfo) -> Result<(), String> {
+        let args = f.borrow().args().cloned().unwrap_or_default();
+        let skip_first = match info.kind {
+            MethodmapMemberKind::Method => !info.is_static,
+            MethodmapMemberKind::PropertyGet | MethodmapMemberKind::PropertySet => true,
+        };
+        let mut decl_args: Vec<String> = Vec::new();
+        for (i, arg) in args.iter().enumerate() {
+            if skip_first && i == 0 {
+                continue;
+            }
+            decl_args.push(self.build_arg_declaration(arg));
+        }
+        let args_str = decl_args.join(", ");
+        let state = self.build_state_signature(f);
+        match info.kind {
+            MethodmapMemberKind::PropertyGet => {
+                println!("{}public get({}){}", self.indent, args_str, state);
+            }
+            MethodmapMemberKind::PropertySet => {
+                println!("{}public set({}){}", self.indent, args_str, state);
+            }
+            MethodmapMemberKind::Method => {
+                let ret = self.build_type_function(f);
+                let prefix = if info.is_static { "public static" } else { "public" };
+                println!("{}{} {} {}({}){}", self.indent, prefix, ret, info.name, args_str, state);
+            }
+        }
+        Ok(())
     }
 
     fn increase_indent(&mut self) {
@@ -766,7 +910,13 @@ impl SourceBuilder {
         if tu.dims() > 1 && node_uses_len(ia) > 0 {
             if node_uses_len(ia) != 1 { panic!("null"); }
             let (use_node, _) = node_use_get(ia, 0);
-            let mut me = SourceBuilder { file: self.file.clone(), indent: self.indent.clone(), syntax: self.syntax };
+            let mut me = SourceBuilder {
+                file: self.file.clone(),
+                indent: self.indent.clone(),
+                syntax: self.syntax,
+                methodmap_class: None,
+                methodmap_property: None,
+            };
             if let Some(text) = me.build_inline_array_use(ia, &tu, &use_node)? {
                 return Ok(text);
             }
@@ -1829,7 +1979,40 @@ impl SourceBuilder {
 
     pub fn write(&mut self, root: &ControlBlock) -> Result<(), String> {
         let source = root.source.clone().expect("null");
-        self.write_signature(&source)?;
+        let pc = source.borrow().lir.borrow().pc;
+        let f_opt = self.file.borrow().lookup_function(pc);
+        let mm_info = if self.syntax == OutputSyntax::Modern {
+            f_opt.as_ref().and_then(|f| self.methodmap_member_info(f))
+        } else {
+            None
+        };
+        if let Some(info) = mm_info {
+            let f = f_opt.as_ref().expect("null");
+            match info.kind {
+                MethodmapMemberKind::PropertyGet => {
+                    let prop_type = self.build_type_function(f);
+                    let prop = info.property.as_deref().unwrap_or(&info.name);
+                    self.open_methodmap_property(&info.class, prop, &prop_type);
+                }
+                MethodmapMemberKind::PropertySet => {
+                    let args = f.borrow().args().cloned().unwrap_or_default();
+                    let prop_type = args
+                        .get(1)
+                        .map(|a| self.build_type_arg(a))
+                        .unwrap_or_else(|| self.build_type_function(f));
+                    let prop = info.property.as_deref().unwrap_or(&info.name);
+                    self.open_methodmap_property(&info.class, prop, &prop_type);
+                }
+                MethodmapMemberKind::Method => {
+                    self.open_methodmap_class(&info.class);
+                    self.close_methodmap_property();
+                }
+            }
+            self.write_methodmap_signature(f, &info)?;
+        } else {
+            self.close_methodmap();
+            self.write_signature(&source)?;
+        }
         self.output_line("{");
         self.increase_indent();
         self.write_block(root)?;
