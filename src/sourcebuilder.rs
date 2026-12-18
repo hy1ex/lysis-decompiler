@@ -67,6 +67,45 @@ impl SourceBuilder {
         self.indent.clear();
     }
 
+    pub fn recover_from_error(&mut self) {
+        if self.syntax == OutputSyntax::Modern {
+            while !self.indent.is_empty() {
+                self.decrease_indent();
+                self.output_line("}");
+            }
+            self.methodmap_property = None;
+            self.methodmap_class = None;
+        } else {
+            self.reset();
+        }
+    }
+
+    fn function_display_name(&self, name: &str) -> String {
+        if self.syntax != OutputSyntax::Modern {
+            return name.to_string();
+        }
+        let mut chars = name.chars();
+        let first = match chars.next() {
+            Some(c) => c,
+            None => return name.to_string(),
+        };
+        let last = match name.chars().last() {
+            Some(c) => c,
+            None => return name.to_string(),
+        };
+        if !first.is_ascii_digit() || !last.is_ascii_digit() {
+            return name.to_string();
+        }
+        let valid = name.chars().all(|c| {
+            c.is_ascii_digit() || matches!(c, '+' | '-' | '*' | '/' | '%' | '<' | '>' | '=' | '!' | '&' | '|' | '^' | '~')
+        });
+        if !valid {
+            return name.to_string();
+        }
+        let encoded: String = name.bytes().map(|b| format!("{:02x}", b)).collect();
+        format!("__lysis_op_{}", encoded)
+    }
+
     pub fn end_function(&mut self) {
         if self.methodmap_class.is_none() {
             println!();
@@ -238,16 +277,15 @@ impl SourceBuilder {
         let mut prefix = String::new();
         let mut suffix = String::new();
         if let Some(dims) = dims {
-            let mut leading_dynamic = true;
-            for dim in dims.iter() {
-                let size = dim.size;
-                if size >= 1 {
-                    leading_dynamic = false;
-                    suffix.push_str(&format!("[{}]", size));
-                } else if leading_dynamic {
-                    prefix.push_str("[]");
-                } else {
-                    suffix.push_str("[]");
+            if dims.len() == 1 && dims[0].size < 1 {
+                prefix.push_str("[]");
+            } else {
+                for dim in dims.iter() {
+                    if dim.size >= 1 {
+                        suffix.push_str(&format!("[{}]", dim.size));
+                    } else {
+                        suffix.push_str("[]");
+                    }
                 }
             }
         }
@@ -489,7 +527,7 @@ impl SourceBuilder {
         } else {
             print!("{}", return_type);
         }
-        print!("{}", f.borrow().name());
+        print!("{}", self.function_display_name(&f.borrow().name()));
         print!("(");
         let args = f.borrow().args().cloned();
         if let Some(args) = args {
@@ -781,7 +819,7 @@ impl SourceBuilder {
                 return Ok(text);
             }
         }
-        Ok(format!("{}({})", name, args.join(", ")))
+        Ok(format!("{}({})", self.function_display_name(&name), args.join(", ")))
     }
 
     fn build_call(&self, call: &NodeRef) -> Result<String, String> {
@@ -801,7 +839,7 @@ impl SourceBuilder {
                 return Ok(text);
             }
         }
-        Ok(format!("{}({})", name, args.join(", ")))
+        Ok(format!("{}({})", self.function_display_name(&name), args.join(", ")))
     }
 
     fn build_state_change(&self, store: &NodeRef) -> Option<String> {
@@ -975,11 +1013,19 @@ impl SourceBuilder {
             NodeType::Character => {
                 let v = character_value(node);
                 let ch = char::from_u32(v).unwrap_or('\u{FFFD}');
-                let s = self.replace_chat_color_characters(&ch.to_string());
+                let s = if self.syntax == OutputSyntax::Modern {
+                    match ch {
+                        '\\' => "\\\\".to_string(),
+                        '\'' => "\\'".to_string(),
+                        _ => self.replace_chat_color_characters(&ch.to_string()),
+                    }
+                } else {
+                    self.replace_chat_color_characters(&ch.to_string())
+                };
                 Ok(format!("'{}'", s))
             }
             NodeType::Function => match function_node_func(node) {
-                Some(f) => Ok(f.borrow().name().to_string()),
+                Some(f) => Ok(self.function_display_name(&f.borrow().name())),
                 None => panic!("null"),
             },
             NodeType::Load => self.build_load(node),
@@ -1893,6 +1939,11 @@ impl SourceBuilder {
         };
         let prefix = if scope == Scope::Global { "" } else { "static " };
         let type_name = self.build_type_var_ref(var);
+        let type_name = if let Some(rest) = type_name.strip_prefix("const ") {
+            rest.to_string()
+        } else {
+            type_name
+        };
         let decl = self.build_modern_declaration(&type_name, &name, dims_opt.as_deref());
         let text = format!("{}{}", prefix, decl);
         if is_string {

@@ -261,8 +261,12 @@ fn main() {
                 println!();
                 println!("/* ERROR! {} */", e);
                 let name = fun.borrow().sig.name.clone();
-                println!(" function \"{}\" (number {})", name, i);
-                source.reset();
+                if syntax == OutputSyntax::Modern {
+                    println!("// function \"{}\" (number {})", name, i);
+                } else {
+                    println!(" function \"{}\" (number {})", name, i);
+                }
+                source.recover_from_error();
             }
         }
         source.end_function();
