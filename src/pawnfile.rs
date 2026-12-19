@@ -45,6 +45,7 @@ pub struct PawnFile {
     pub debug_files: Option<Vec<DebugFile>>,
     pub debug_lines: Option<Vec<DebugLine>>,
     pub debug_header: DebugHeader,
+    pub enumstruct_defs: Vec<EnumStructDef>,
 }
 
 fn empty_code() -> Code {
@@ -305,6 +306,7 @@ impl PawnFile {
             debug_files: None,
             debug_lines: None,
             debug_header: DebugHeader::default(),
+            enumstruct_defs: Vec::new(),
         }
     }
 
@@ -643,6 +645,37 @@ impl PawnFile {
             }
         }
         String::new()
+    }
+
+    fn rtti_name_list(&self, flag: u8) -> Vec<String> {
+        let list = match &self.kind {
+            FileKind::SourcePawn { typedefs, typesets, classdefs, enumstructs, enums, .. } => match flag {
+                crate::types::TypeFlag::ENUM => enums.as_ref(),
+                crate::types::TypeFlag::TYPEDEF => typedefs.as_ref(),
+                crate::types::TypeFlag::TYPESET => typesets.as_ref(),
+                crate::types::TypeFlag::CLASSDEF => classdefs.as_ref(),
+                crate::types::TypeFlag::ENUM_STRUCT => enumstructs.as_ref(),
+                _ => None,
+            },
+            _ => None,
+        };
+        list.cloned().unwrap_or_default()
+    }
+
+    pub fn rtti_enum_names(&self) -> Vec<String> {
+        self.rtti_name_list(crate::types::TypeFlag::ENUM)
+    }
+    pub fn rtti_typedef_names(&self) -> Vec<String> {
+        self.rtti_name_list(crate::types::TypeFlag::TYPEDEF)
+    }
+    pub fn rtti_typeset_names(&self) -> Vec<String> {
+        self.rtti_name_list(crate::types::TypeFlag::TYPESET)
+    }
+    pub fn rtti_classdef_names(&self) -> Vec<String> {
+        self.rtti_name_list(crate::types::TypeFlag::CLASSDEF)
+    }
+    pub fn rtti_enumstruct_names(&self) -> Vec<String> {
+        self.rtti_name_list(crate::types::TypeFlag::ENUM_STRUCT)
     }
 
     pub fn is_maybe_string(&self, mut address: i64) -> bool {
@@ -1442,6 +1475,52 @@ fn parse_sourcepawn(binary_in: Vec<u8>) -> Result<PawnFile, String> {
                     _ => {}
                 }
             }
+        }
+    }
+
+    if let (Some(sc), Some(rtti_data)) = (
+        sections.get("rtti.enumstruct_fields").cloned(),
+        rtti_data_bytes.clone(),
+    ) {
+        let mut br = Reader::new_at(&binary[sc.dataoffs as usize..(sc.dataoffs + sc.size) as usize], 0);
+        let _hdr = br.read_u32();
+        let _rowsize = br.read_u32();
+        let rowcount = br.read_u32() as usize;
+        let mut fields: Vec<EnumStructField> = Vec::with_capacity(rowcount);
+        for _ in 0..rowcount {
+            let nameoffs = br.read_u32() as i64;
+            let typeid = br.read_u32();
+            let offset = br.read_u32();
+            let name = read_string(&binary, names_offset as i64 + nameoffs);
+            let rtti_type = TypeBuilder::type_from_type_id(&rtti_data, typeid).ok();
+            fields.push(EnumStructField { name, offset, rtti_type });
+        }
+        if let Some(sc) = sections.get("rtti.enumstructs").cloned() {
+            let mut br = Reader::new_at(&binary[sc.dataoffs as usize..(sc.dataoffs + sc.size) as usize], 0);
+            let _hdr = br.read_u32();
+            let _rowsize = br.read_u32();
+            let rowcount = br.read_u32() as usize;
+            let mut rows: Vec<(String, usize)> = Vec::with_capacity(rowcount);
+            for _ in 0..rowcount {
+                let nameoffs = br.read_u32() as i64;
+                let field_start = br.read_u32() as usize;
+                let _size = br.read_u32();
+                let name = read_string(&binary, names_offset as i64 + nameoffs);
+                rows.push((name, field_start));
+            }
+            let mut defs: Vec<EnumStructDef> = Vec::new();
+            for i in 0..rows.len() {
+                let start = rows[i].1.min(fields.len());
+                let end = if i + 1 < rows.len() { rows[i + 1].1.min(fields.len()) } else { fields.len() };
+                let mut fs: Vec<EnumStructField> = Vec::new();
+                for j in start..end.max(start) {
+                    if j < fields.len() {
+                        fs.push(fields[j].clone());
+                    }
+                }
+                defs.push(EnumStructDef { name: rows[i].0.clone(), fields: fs });
+            }
+            file.enumstruct_defs = defs;
         }
     }
 

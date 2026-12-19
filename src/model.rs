@@ -521,6 +521,19 @@ impl Function {
     }
 }
 
+#[derive(Clone)]
+pub struct EnumStructField {
+    pub name: String,
+    pub offset: u32,
+    pub rtti_type: Option<Rc<RttiType>>,
+}
+
+#[derive(Clone)]
+pub struct EnumStructDef {
+    pub name: String,
+    pub fields: Vec<EnumStructField>,
+}
+
 pub struct Native {
     pub sig: Signature,
     pub index: i32,

@@ -8,6 +8,7 @@ mod nodes;
 mod pawnfile;
 mod source_structure;
 mod sourcebuilder;
+mod sourcemod_symbols;
 mod structure;
 mod typeprop;
 mod types;
@@ -254,6 +255,11 @@ fn main() {
                 None => break,
             }
         };
+        if syntax == OutputSyntax::Modern && source.is_standard_include_function(&fun) {
+            i += 1;
+            continue;
+        }
+        source.reset_for_function();
         let res = run_guarded(|| dump_method(file.clone(), &mut source, fun.clone()));
         match res {
             Ok(()) => {}
@@ -267,6 +273,9 @@ fn main() {
                     println!(" function \"{}\" (number {})", name, i);
                 }
                 source.recover_from_error();
+                if syntax == OutputSyntax::Modern && !source.function_was_started() {
+                    source.write_failed_stub(&fun);
+                }
             }
         }
         source.end_function();
