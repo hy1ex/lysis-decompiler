@@ -11,32 +11,17 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum OutputSyntax {
-    Old,
-    Modern,
-}
-
-impl OutputSyntax {
-    pub fn parse(value: &str) -> Option<OutputSyntax> {
-        match value {
-            "old" => Some(OutputSyntax::Old),
-            "modern" => Some(OutputSyntax::Modern),
-            _ => None,
-        }
-    }
-}
-
 pub struct SourceBuilder {
     pub file: Rc<RefCell<PawnFile>>,
     pub indent: String,
-    pub syntax: OutputSyntax,
     methodmap_class: Option<String>,
     methodmap_property: Option<String>,
     ref_dummies: HashMap<String, String>,
     declared_names: RefCell<Vec<HashSet<String>>>,
     function_started: RefCell<bool>,
     temp_alias: RefCell<HashMap<String, String>>,
+    pending_string_locals: RefCell<HashMap<String, String>>,
+    stored_string_locals: RefCell<HashMap<String, String>>,
     spare_temp: RefCell<Option<String>>,
 }
 
@@ -60,27 +45,23 @@ impl SourceBuilder {
         SourceBuilder {
             file,
             indent: String::new(),
-            syntax: OutputSyntax::Old,
             methodmap_class: None,
             methodmap_property: None,
             ref_dummies: HashMap::new(),
             declared_names: RefCell::new(Vec::new()),
             function_started: RefCell::new(false),
             temp_alias: RefCell::new(HashMap::new()),
+            pending_string_locals: RefCell::new(HashMap::new()),
+            stored_string_locals: RefCell::new(HashMap::new()),
             spare_temp: RefCell::new(None),
         }
-    }
-    pub fn with_syntax(file: Rc<RefCell<PawnFile>>, syntax: OutputSyntax) -> SourceBuilder {
-        let mut sb = SourceBuilder::new(file);
-        sb.syntax = syntax;
-        sb
     }
     pub fn reset(&mut self) {
         self.indent.clear();
     }
 
     pub fn recover_from_error(&mut self) {
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             while !self.indent.is_empty() {
                 self.decrease_indent();
                 self.output_line("}");
@@ -93,7 +74,7 @@ impl SourceBuilder {
     }
 
     fn function_display_name(&self, name: &str) -> String {
-        if self.syntax != OutputSyntax::Modern {
+        if false {
             return name.to_string();
         }
         let mut chars = name.chars();
@@ -105,13 +86,14 @@ impl SourceBuilder {
             Some(c) => c,
             None => return name.to_string(),
         };
-        if !first.is_ascii_digit() || !last.is_ascii_digit() {
-            return name.to_string();
-        }
         let valid = name.chars().all(|c| {
             c.is_ascii_digit() || matches!(c, '+' | '-' | '*' | '/' | '%' | '<' | '>' | '=' | '!' | '&' | '|' | '^' | '~')
         });
-        if !valid {
+        if !valid || (!first.is_ascii_digit() && !last.is_ascii_digit() && name.chars().all(|c| c.is_ascii_digit())) {
+            return name.to_string();
+        }
+        if !name.chars().any(|c| c.is_ascii_digit()) && name.len() == 1 && matches!(name, "+" | "-" | "*") {
+            // Single-character operator names are valid only as operator calls.
             return name.to_string();
         }
         let encoded: String = name.bytes().map(|b| format!("{:02x}", b)).collect();
@@ -140,7 +122,7 @@ impl SourceBuilder {
     }
 
     pub fn is_standard_include_function(&self, f: &FuncRef) -> bool {
-        if self.syntax != OutputSyntax::Modern {
+        if false {
             return false;
         }
         let pc = f.borrow().code_start();
@@ -289,7 +271,7 @@ impl SourceBuilder {
         print!("{}", text);
     }
     fn join_type_and_name(&self, type_name: &str, name: &str) -> String {
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             if type_name.is_empty() {
                 name.to_string()
             } else {
@@ -428,7 +410,7 @@ impl SourceBuilder {
     }
 
     fn build_tag_ref(&self, tag: Option<&TagRef>) -> String {
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             return format_modern_tag_type(tag);
         }
         match tag {
@@ -458,7 +440,7 @@ impl SourceBuilder {
 
     fn build_type_var_ref(&self, var: &VarRef) -> String {
         let vb = var.borrow();
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             let mut ty = if let Some(t) = &vb.tag {
                 format_modern_tag_type(Some(t))
             } else if let Some(rt) = &vb.rtti_type {
@@ -485,7 +467,7 @@ impl SourceBuilder {
     }
 
     fn build_type_arg(&self, arg: &Argument) -> String {
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             let mut ty = if let Some(t) = &arg.tag {
                 format_modern_tag_type(Some(t))
             } else if let Some(rt) = &arg.rtti_type {
@@ -512,7 +494,7 @@ impl SourceBuilder {
     }
 
     fn build_type_rtti(&self, rt: &Rc<RttiType>) -> String {
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             return format_modern_rtti_type(rt, &|flag, data| self.resolve_rtti_type_name(flag, data));
         }
         match rt.get_type_flag() {
@@ -549,6 +531,25 @@ impl SourceBuilder {
     fn build_type_function(&self, func: &FuncRef) -> String {
         let fb = func.borrow();
         if let Some(rt) = fb.return_type() {
+            let ret = if rt.get_type_flag() == TypeFlag::FUNCTION {
+                rt.get_inner_type()
+            } else {
+                Some(rt.clone())
+            };
+            if let Some(ret_rt) = ret {
+                if true && ret_rt.is_array_type() {
+                    let mut depth = 0usize;
+                    let mut cur = ret_rt;
+                    while cur.is_array_type() {
+                        depth += 1;
+                        match cur.get_inner_type() {
+                            Some(inner) => cur = inner,
+                            None => break,
+                        }
+                    }
+                    return format!("{}{}", self.build_type_rtti(&cur), "[]".repeat(depth));
+                }
+            }
             return self.build_type_rtti(&rt);
         }
         self.build_tag_ref(fb.return_tag().as_ref())
@@ -572,7 +573,7 @@ impl SourceBuilder {
             print!("public ");
         }
         let return_type = self.build_type_function(&f);
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             print!("{} ", return_type);
         } else {
             print!("{}", return_type);
@@ -581,11 +582,24 @@ impl SourceBuilder {
         print!("(");
         let args = f.borrow().args().cloned();
         if let Some(args) = args {
-            let (shown, variadic) = if self.syntax == OutputSyntax::Modern {
+            let (mut shown, mut variadic) = if true {
                 Self::split_variadic_args(&args)
             } else {
                 (args.as_slice(), false)
             };
+            if true
+                && !variadic
+                && f.borrow()
+                    .sig
+                    .rtti_type
+                    .as_ref()
+                    .map(|rt| rt.is_variadic)
+                    .unwrap_or(false)
+                && !shown.is_empty()
+            {
+                shown = &shown[..shown.len() - 1];
+                variadic = true;
+            }
             for i in 0..shown.len() {
                 print!("{}", self.build_arg_declaration(&shown[i]));
                 if i != shown.len() - 1 || variadic {
@@ -603,7 +617,15 @@ impl SourceBuilder {
 
     fn split_variadic_args(args: &[Argument]) -> (&[Argument], bool) {
         match args.last() {
-            Some(last) if last.name.starts_with("_arg") => (&args[..args.len() - 1], true),
+            Some(last) if last.vtype == VariableType::Variadic => (&args[..args.len() - 1], true),
+            Some(last)
+                if last.rtti_type.is_none()
+                    && last.vtype == VariableType::Normal
+                    && last.name.starts_with("_arg")
+                    && last.tag.as_ref().map(|t| t.name.eq_ignore_ascii_case("any")).unwrap_or(false) =>
+            {
+                (&args[..args.len() - 1], true)
+            }
             _ => (args, false),
         }
     }
@@ -647,7 +669,7 @@ impl SourceBuilder {
             let tu = node_type_set_0(node);
             if tu.kind == TypeUnitKind::Cell && tu.ptype().ctype == CellType::Tag {
                 let value = constant_value(node).to_string();
-                if self.syntax == OutputSyntax::Modern {
+                if true {
                     return match &tu.ptype().tag {
                         Some(t) if t.name != "_" && t.name != "void" => {
                             let ty = format_modern_tag_type(Some(t));
@@ -664,7 +686,13 @@ impl SourceBuilder {
                 return format!("{}{}", prefix, value);
             }
         }
-        format!("{}{}", prefix, constant_value(node))
+        let value = constant_value(node);
+        if (4096..=100_000_000).contains(&value) {
+            if let Some(name) = self.global_array_name_at_address(value) {
+                return name;
+            }
+        }
+        format!("{}{}", prefix, value)
     }
 
     fn replace_chat_color_characters(&self, s: &str) -> String {
@@ -695,6 +723,9 @@ impl SourceBuilder {
 
     fn build_string(&self, str: &str) -> String {
         let mut s = str.to_string();
+        if true {
+            s = s.replace('\\', "\\\\");
+        }
         s = s.replace('\r', "\\r");
         s = s.replace('\n', "\\n");
         s = s.replace('"', "\\\"");
@@ -713,10 +744,18 @@ impl SourceBuilder {
         let local = local_var(&op0);
         match local {
             Some(v) => {
-                if self.syntax == OutputSyntax::Modern {
+                if true {
                     if let Some(expr) = self.enumstruct_scalar_expr(&v) {
                         return Ok(expr);
                     }
+                    let name = v.borrow().name.clone();
+                    if let Some(s) = self.pending_string_locals.borrow_mut().remove(&name) {
+                        return Ok(s);
+                    }
+                    if let Some(s) = self.stored_string_locals.borrow().get(&name).cloned() {
+                        return Ok(s);
+                    }
+                    return Ok(name);
                 }
                 Ok(v.borrow().name.clone())
             }
@@ -736,7 +775,7 @@ impl SourceBuilder {
     }
 
     fn var_enumstruct_def(&self, var: &VarRef) -> Option<EnumStructDef> {
-        if self.syntax != OutputSyntax::Modern {
+        if false {
             return None;
         }
         let rt = {
@@ -877,7 +916,7 @@ impl SourceBuilder {
     fn build_array_ref(&self, aref: &NodeRef) -> Result<String, String> {
         let lhs = node_get_operand(aref, 0).expect("null");
         let rhs = node_get_operand(aref, 1).expect("null");
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             if let Some(var) = self.node_base_var(aref) {
                 if self.var_enumstruct_def(&var).is_none() {
                     let dims = Self::var_dims_len(&var);
@@ -955,7 +994,7 @@ impl SourceBuilder {
         }
         let lhs_s = self.build_expression(&lhs)?;
         let mut rhs_s = self.build_expression(&rhs)?;
-        if self.syntax == OutputSyntax::Modern
+        if true
             && !rhs_s.is_empty()
             && rhs_s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             && lhs_s.starts_with(&format!("{}[", rhs_s))
@@ -963,7 +1002,7 @@ impl SourceBuilder {
             rhs_s = "0".to_string();
         }
         let mut out = format!("{}[{}]", lhs_s, rhs_s);
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             if let Some(var) = self.node_base_var(aref) {
                 if self.var_enumstruct_def(&var).is_none() {
                     let dims = Self::var_dims_len(&var);
@@ -977,6 +1016,65 @@ impl SourceBuilder {
             }
         }
         Ok(out)
+    }
+
+    fn build_binary_array_ref(&self, binary: &NodeRef) -> Result<Option<String>, String> {
+        if binary_spop(binary) != SPOpcode::add {
+            return Ok(None);
+        }
+        let lhs = node_get_operand(binary, 0).expect("null");
+        let rhs = node_get_operand(binary, 1).expect("null");
+        let pairs = [(lhs.clone(), rhs.clone()), (rhs.clone(), lhs.clone())];
+        for (base_node, offset_node) in pairs.iter() {
+            let const_base = if node_type(base_node) == NodeType::Constant {
+                Some(constant_value(base_node))
+            } else {
+                None
+            };
+            let const_offset = if node_type(offset_node) == NodeType::Constant {
+                Some(constant_value(offset_node))
+            } else {
+                None
+            };
+            if let Some(addr) = const_base {
+                let mut vars: Vec<VarRef> = Vec::new();
+                let file = self.file.borrow();
+                if let Some(globals) = &file.globals {
+                    vars.extend(globals.iter().cloned());
+                }
+                vars.extend(file.static_globals.iter().cloned());
+                vars.extend(file.variables.iter().filter(|v| v.borrow().scope == Scope::Static).cloned());
+                drop(file);
+                for var in vars {
+                    let vb = var.borrow();
+                    if vb.addr != addr {
+                        continue;
+                    }
+                    let is_arr = vb.dims.as_ref().map(|d| !d.is_empty()).unwrap_or(false)
+                        || matches!(vb.vtype, VariableType::Array | VariableType::ArrayReference)
+                        || vb.is_string();
+                    if !is_arr {
+                        continue;
+                    }
+                    let idx = self.build_expression(offset_node)?;
+                    return Ok(Some(format!("{}[{}]", vb.name, idx)));
+                }
+            }
+            if let Some(off) = const_offset {
+                if off > 0 && off % 4 == 0 {
+                    if let Some(var) = self.node_base_var(base_node) {
+                        let vb = var.borrow();
+                        let is_arr = vb.dims.as_ref().map(|d| !d.is_empty()).unwrap_or(false)
+                            || matches!(vb.vtype, VariableType::Array | VariableType::ArrayReference)
+                            || vb.is_string();
+                        if is_arr {
+                            return Ok(Some(format!("{}[{}]", vb.name, off / 4)));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn build_unary(&self, unary: &NodeRef) -> Result<String, String> {
@@ -1068,7 +1166,10 @@ impl SourceBuilder {
     fn build_binary(&self, binary: &NodeRef) -> Result<String, String> {
         let lhs = node_get_operand(binary, 0).expect("null");
         let rhs = node_get_operand(binary, 1).expect("null");
-        if self.syntax == OutputSyntax::Modern && binary_spop(binary) == SPOpcode::add {
+        if true && binary_spop(binary) == SPOpcode::add {
+            if let Some(text) = self.build_binary_array_ref(binary)? {
+                return Ok(text);
+            }
             let mut str_expr = None;
             let mut offsets = Vec::new();
             if self.collect_string_add_terms(binary, &mut str_expr, &mut offsets)? {
@@ -1126,7 +1227,7 @@ impl SourceBuilder {
                     (vb.vtype, vb.name.clone())
                 };
                 if vtype == VariableType::ArrayReference || vtype == VariableType::Array {
-                    if self.syntax == OutputSyntax::Modern {
+                    if true {
                         return Ok(name);
                     }
                     return Ok(format!("{}[0]", name));
@@ -1157,6 +1258,11 @@ impl SourceBuilder {
                 if let Some(text) = self.build_enumstruct_binary_field(node)? {
                     return Ok(text);
                 }
+                if true {
+                    if let Some(text) = self.build_binary_array_ref(node)? {
+                        return Ok(text);
+                    }
+                }
                 Ok(format!("{}/* ERROR unknown load Binary */", self.build_binary(node)?))
             }
             NodeType::Constant => Ok(format!("{}/* ERROR unknown load Constant */", self.build_constant(node))),
@@ -1172,7 +1278,17 @@ impl SourceBuilder {
 
     fn build_load(&self, load: &NodeRef) -> Result<String, String> {
         let from = node_get_operand(load, 0).expect("null");
-        self.build_load_store_ref(Some(&from))
+        let text = self.build_load_store_ref(Some(&from))?;
+        if true && !text.contains('[') {
+            if let Some(var) = self.node_base_var(load) {
+                let vb = var.borrow();
+                let has_dims = vb.dims.as_ref().map(|d| !d.is_empty()).unwrap_or(false);
+                if vb.is_string() && (has_dims || matches!(vb.vtype, VariableType::Array | VariableType::ArrayReference)) {
+                    return Ok(format!("{}[0]", text));
+                }
+            }
+        }
+        Ok(text)
     }
 
     fn methodmap_type_name(&self, arg: &Argument) -> Option<String> {
@@ -1249,6 +1365,10 @@ impl SourceBuilder {
             "5+0" => "+",
             "5-0" => "-",
             "5/0" => "/",
+            "--" | "++" if args.len() >= 1 => {
+                return Some(format!("({}{})", name, args[0]));
+            }
+            "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||" => name,
             _ => return None,
         };
         if args.len() < 2 {
@@ -1268,11 +1388,12 @@ impl SourceBuilder {
         for i in 0..n {
             let input = node_get_operand(call, i).expect("null");
             let mut text = self.build_expression(&input)?;
-            if self.syntax == OutputSyntax::Modern {
+            if true {
                 if let Some(arg) = type_args.and_then(|ta| ta.get(i)) {
                     text = self.sanitize_ref_arg(text, &input, arg);
                     text = self.sanitize_string_arg(text, arg);
                     text = self.sanitize_multidim_arg(text, arg);
+                    text = self.sanitize_scalar_array_arg(text, &input, arg);
                     text = self.sanitize_callback_arg(text, &input, arg);
                     text = self.sanitize_enumstruct_array_arg(text, &input, arg, callee);
                 }
@@ -1291,6 +1412,19 @@ impl SourceBuilder {
         if name == "TE_SetupExplosion" && args.len() >= 8 {
             args[7] = "{0.0, 0.0, 1.0}".to_string();
         }
+        if matches!(
+            name,
+            "DHookEntity"
+                | "DHookGamerules"
+                | "DHookRaw"
+                | "DynamicHook.HookEntity"
+                | "DynamicHook.HookGamerules"
+                | "DynamicHook.HookRaw"
+        ) {
+            while args.last().map(|a| a == "-1").unwrap_or(false) {
+                args.pop();
+            }
+        }
         self.format_modern_operator_call(name, args)
             .or_else(|| self.format_modern_methodmap_call(name, type_args, args))
     }
@@ -1302,7 +1436,7 @@ impl SourceBuilder {
             (nb.name().to_string(), nb.args().cloned())
         };
         let mut args = self.build_call_args(sysreq, type_args.as_ref(), &name)?;
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             if let Some(text) = self.finish_modern_call(&name, type_args.as_ref(), &mut args) {
                 return Ok(text);
             }
@@ -1317,7 +1451,7 @@ impl SourceBuilder {
             (fb.name().to_string(), fb.args().cloned())
         };
         let mut args = self.build_call_args(call, type_args.as_ref(), &name)?;
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             if let Some(text) = self.finish_modern_call(&name, type_args.as_ref(), &mut args) {
                 return Ok(text);
             }
@@ -1367,7 +1501,7 @@ impl SourceBuilder {
         }
         let op0 = node_get_operand(store, 0).expect("null");
         let op1 = node_get_operand(store, 1).expect("null");
-        if self.syntax == OutputSyntax::Modern && node_type(&op0) == NodeType::TempName {
+        if true && node_type(&op0) == NodeType::TempName {
             let tname = temp_name(&op0);
             let is_declared = self
                 .declared_names
@@ -1389,7 +1523,7 @@ impl SourceBuilder {
         } else {
             self.build_expression(&op1)?
         };
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             if node_type(&op0) == NodeType::ArrayRef {
                 if let Some(var) = self.node_base_var(&op0) {
                     let is_str_arr = {
@@ -1430,6 +1564,17 @@ impl SourceBuilder {
                 };
                 if r_is_1d_string {
                     rhs = format!("{}[0]", rhs);
+                }
+            }
+        }
+        if store_spop(store) == SPOpcode::nop {
+            let simple_lhs = !lhs.is_empty()
+                && lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if simple_lhs && rhs.ends_with(')') {
+                let suffix = format!(", {})", lhs);
+                if rhs.ends_with(&suffix) {
+                    let cut = rhs.len() - suffix.len();
+                    rhs = format!("{})", &rhs[..cut]);
                 }
             }
         }
@@ -1494,13 +1639,14 @@ impl SourceBuilder {
             let mut me = SourceBuilder {
                 file: self.file.clone(),
                 indent: self.indent.clone(),
-                syntax: self.syntax,
                 methodmap_class: None,
                 methodmap_property: None,
                 ref_dummies: self.ref_dummies.clone(),
                 declared_names: RefCell::new(self.declared_names.borrow().clone()),
                 function_started: RefCell::new(false),
                 temp_alias: RefCell::new(HashMap::new()),
+                pending_string_locals: RefCell::new(HashMap::new()),
+                stored_string_locals: RefCell::new(HashMap::new()),
                 spare_temp: RefCell::new(None),
             };
             if let Some(text) = me.build_inline_array_use(ia, &tu, &use_node)? {
@@ -1521,7 +1667,7 @@ impl SourceBuilder {
                 text.push_str(&java_float_to_string(f));
             } else {
                 let v = self.file.borrow().int32_from_data(inline_array_addr(ia) + i * 4) as i64;
-                if self.syntax == OutputSyntax::Modern {
+                if true {
                     match pt.ctype {
                         CellType::Bool => {
                             text.push_str(&self.build_modern_cast("bool", &v.to_string()));
@@ -1557,11 +1703,18 @@ impl SourceBuilder {
         match node_type(node) {
             NodeType::Constant => Ok(self.build_constant(node)),
             NodeType::Boolean => Ok(if bool_value(node) { "true".to_string() } else { "false".to_string() }),
-            NodeType::Float => Ok(java_float_to_string(float_value(node))),
+            NodeType::Float => {
+                let f = float_value(node);
+                if true && f != 0.0 && f.abs() < 1e-30 {
+                    Ok(format!("view_as<float>({})", f.to_bits() as i32))
+                } else {
+                    Ok(java_float_to_string(f))
+                }
+            }
             NodeType::Character => {
                 let v = character_value(node);
                 let ch = char::from_u32(v).unwrap_or('\u{FFFD}');
-                let s = if self.syntax == OutputSyntax::Modern {
+                let s = if true {
                     match ch {
                         '\\' => "\\\\".to_string(),
                         '\'' => "\\'".to_string(),
@@ -1594,7 +1747,16 @@ impl SourceBuilder {
                     if let Some(expr) = self.enumstruct_scalar_expr(&v) {
                         return Ok(expr);
                     }
-                    Ok(v.borrow().name.clone())
+                    let name = v.borrow().name.clone();
+                    if true {
+                        if let Some(s) = self.pending_string_locals.borrow_mut().remove(&name) {
+                            return Ok(s);
+                        }
+                        if let Some(s) = self.stored_string_locals.borrow().get(&name).cloned() {
+                            return Ok(s);
+                        }
+                    }
+                    Ok(name)
                 }
                 None => panic!("null"),
             },
@@ -1619,21 +1781,21 @@ impl SourceBuilder {
     }
 
     fn build_arg_declaration(&self, arg: &Argument) -> String {
-        if self.syntax == OutputSyntax::Modern && arg.vtype == VariableType::Variadic {
+        if true && arg.vtype == VariableType::Variadic {
             return "any ...".to_string();
         }
         let type_name = self.build_type_arg(arg);
-        if self.syntax == OutputSyntax::Modern {
-            if let Some(dims) = arg.dims.as_deref() {
-                if dims.len() >= 2 && dims.iter().all(|d| d.size < 1) {
-                    let mut prefix = String::new();
-                    for _ in dims.iter() {
-                        prefix.push_str("[]");
-                    }
-                    return format!("{}{} {}", type_name, prefix, arg.name);
+        if true {
+            let dims = self.ordered_arg_dims(arg);
+            if dims.len() >= 2 && dims.iter().all(|d| d.size < 1) {
+                let mut prefix = String::new();
+                for _ in dims.iter() {
+                    prefix.push_str("[]");
                 }
+                return format!("{}{} {}", type_name, prefix, arg.name);
             }
-            return self.build_modern_declaration(&type_name, &arg.name, arg.dims.as_deref());
+            let dims_opt = if dims.is_empty() { None } else { Some(dims.as_slice()) };
+            return self.build_modern_declaration(&type_name, &arg.name, dims_opt);
         }
         let mut decl = self.join_type_and_name(&type_name, &arg.name);
         if let Some(dims) = &arg.dims {
@@ -1655,8 +1817,10 @@ impl SourceBuilder {
     fn build_var_declaration(&self, var: &VarRef) -> String {
         let vb = var.borrow();
         let type_name = self.build_type_var_ref(var);
-        if self.syntax == OutputSyntax::Modern {
-            return self.build_modern_declaration(&type_name, &vb.name, vb.dims.as_deref());
+        if true {
+            let dims = self.ordered_var_dims(var);
+            let dims_opt = if dims.is_empty() { None } else { Some(dims.as_slice()) };
+            return self.build_modern_declaration(&type_name, &vb.name, dims_opt);
         }
         let mut decl = self.join_type_and_name(&type_name, &vb.name);
         if let Some(dims) = &vb.dims {
@@ -1675,6 +1839,54 @@ impl SourceBuilder {
         decl
     }
 
+    fn string_literal_at_address(&self, value: i64) -> Option<String> {
+        if false || value < 16 {
+            return None;
+        }
+        let f = self.file.borrow();
+        let dat = f.dat();
+        let start = value as usize;
+        if start >= dat.len() || (start > 0 && dat[start - 1] != 0) {
+            return None;
+        }
+        let end = dat[start..].iter().position(|&b| b == 0)?;
+        if end == 0 {
+            return None;
+        }
+        let bytes = &dat[start..start + end];
+        if !bytes.iter().all(|&b| (0x20..=0x7e).contains(&b)) {
+            return None;
+        }
+        let text = String::from_utf8_lossy(bytes).to_string();
+        Some(self.build_string(&text))
+    }
+
+    fn global_array_name_at_address(&self, value: i64) -> Option<String> {
+        if false || value < 16 {
+            return None;
+        }
+        let file = self.file.borrow();
+        let mut vars: Vec<VarRef> = Vec::new();
+        if let Some(globals) = &file.globals {
+            vars.extend(globals.iter().cloned());
+        }
+        vars.extend(file.static_globals.iter().cloned());
+        vars.extend(file.variables.iter().filter(|v| v.borrow().scope == Scope::Static).cloned());
+        for var in vars {
+            let vb = var.borrow();
+            if vb.addr != value {
+                continue;
+            }
+            let is_arr = vb.dims.as_ref().map(|d| !d.is_empty()).unwrap_or(false)
+                || matches!(vb.vtype, VariableType::Array | VariableType::ArrayReference)
+                || vb.is_string();
+            if is_arr {
+                return Some(vb.name.clone());
+            }
+        }
+        None
+    }
+
     fn write_local(&self, local: &NodeRef) -> Result<(), String> {
         if local_offset(local) >= 0 {
             return Ok(());
@@ -1682,7 +1894,7 @@ impl SourceBuilder {
         let var = local_var(local).expect("null");
         let decl = self.build_var_declaration(&var);
         let value = local_value(local);
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             let vname = var.borrow().name.clone();
             let already_declared = {
                 let mut dn = self.declared_names.borrow_mut();
@@ -1699,6 +1911,17 @@ impl SourceBuilder {
             };
             if already_declared {
                 if let Some(v) = value {
+                    if node_type(&v) == NodeType::Constant {
+                        if let Some(lit) = self.string_literal_at_address(constant_value(&v)) {
+                            self.stored_string_locals.borrow_mut().insert(vname, lit);
+                            return Ok(());
+                        }
+                        if let Some(arr) = self.global_array_name_at_address(constant_value(&v)) {
+                            self.stored_string_locals.borrow_mut().insert(vname, arr);
+                            return Ok(());
+                        }
+                    }
+                    self.stored_string_locals.borrow_mut().remove(&vname);
                     let expr = if node_type(&v) == NodeType::Constant && constant_value(&v) == 0 {
                         "0".to_string()
                     } else {
@@ -1708,6 +1931,7 @@ impl SourceBuilder {
                 }
                 return Ok(());
             }
+            self.stored_string_locals.borrow_mut().remove(&vname);
             let value = match value {
                 None => {
                     self.output_line(&format!("{};", decl));
@@ -1718,6 +1942,19 @@ impl SourceBuilder {
             if node_type(&value) == NodeType::Constant && constant_value(&value) == 0 {
                 self.output_line(&format!("{};", decl));
                 return Ok(());
+            }
+            let has_dims = var.borrow().dims.as_ref().map(|d| !d.is_empty()).unwrap_or(false);
+            if !has_dims && node_type(&value) == NodeType::Constant {
+                if let Some(lit) = self.string_literal_at_address(constant_value(&value)) {
+                    self.pending_string_locals.borrow_mut().insert(vname.clone(), lit);
+                    self.output_line(&format!("{};", decl));
+                    return Ok(());
+                }
+                if let Some(arr) = self.global_array_name_at_address(constant_value(&value)) {
+                    self.stored_string_locals.borrow_mut().insert(vname.clone(), arr);
+                    self.output_line(&format!("{};", decl));
+                    return Ok(());
+                }
             }
             let expr = self.build_expression(&value)?;
             let mut decl = decl;
@@ -1761,7 +1998,7 @@ impl SourceBuilder {
             None => panic!("Cannot invoke \"lysis.lstructure.Variable.name()\" because the return value of \"lysis.nodes.types.DGenArray.var()\" is null"),
         };
         let n = node_num_operands(array);
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             let base_type = self.build_type_var_ref(&var);
             let mut dims = String::new();
             for _ in 0..n {
@@ -1803,12 +2040,40 @@ impl SourceBuilder {
         Ok(())
     }
     fn write_store(&self, store: &NodeRef) -> Result<(), String> {
+        if true {
+            if let (Some(op0), Some(op1)) = (node_get_operand(store, 0), node_get_operand(store, 1)) {
+                if let Some(var) = self.node_base_var(&op0) {
+                    let (is_scalar, name) = {
+                        let vb = var.borrow();
+                        (
+                            !matches!(vb.vtype, VariableType::Array | VariableType::ArrayReference)
+                                && vb.dims.as_ref().map(|d| d.is_empty()).unwrap_or(true)
+                                && !vb.is_string(),
+                            vb.name.clone(),
+                        )
+                    };
+                    if is_scalar && store_spop(store) == SPOpcode::nop && store_logic(store).is_none() {
+                        if node_type(&op1) == NodeType::Constant {
+                            if let Some(lit) = self.string_literal_at_address(constant_value(&op1)) {
+                                self.stored_string_locals.borrow_mut().insert(name, lit);
+                                return Ok(());
+                            }
+                            if let Some(arr) = self.global_array_name_at_address(constant_value(&op1)) {
+                                self.stored_string_locals.borrow_mut().insert(name, arr);
+                                return Ok(());
+                            }
+                        }
+                        self.stored_string_locals.borrow_mut().remove(&name);
+                    }
+                }
+            }
+        }
         self.output_line(&format!("{};", self.build_store(store)?));
         Ok(())
     }
 
     fn write_return(&self, block: &ControlBlock) -> Result<(), String> {
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             if let Some(source) = block.source.as_ref() {
                 let pc = source.borrow().lir.borrow().pc;
                 if let Some(f) = self.file.borrow().lookup_function(pc) {
@@ -1856,7 +2121,7 @@ impl SourceBuilder {
     }
 
     fn write_temp_name(&self, name: &NodeRef) -> Result<(), String> {
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             let mut decl = self.build_modern_temp_declaration(name);
             let tname = temp_name(name);
             {
@@ -2003,11 +2268,11 @@ impl SourceBuilder {
         if let Some(arm) = true_arm {
             self.increase_indent();
             let r = self.write_block(arm);
-            self.decrease_indent();
             if let Err(e) = r {
                 self.pop_scope();
                 return Err(e);
             }
+            self.decrease_indent();
         }
         if let Some(arm) = false_arm {
             let arm_source = arm.source.as_ref().expect("null");
@@ -2019,11 +2284,11 @@ impl SourceBuilder {
                 self.push_scope();
                 self.increase_indent();
                 let r = self.write_block(arm);
-                self.decrease_indent();
                 if let Err(e) = r {
                     self.pop_scope();
                     return Err(e);
                 }
+                self.decrease_indent();
             }
         }
         self.pop_scope();
@@ -2231,7 +2496,7 @@ impl SourceBuilder {
         for i in 0..dims[level] {
             let abase = address + (i as i64) * 4;
             let inner = self.file.borrow().int32_from_data(abase) as i64;
-            let final_x = abase + inner;
+            let final_x = self.array_pointer_address(abase, inner);
             if !self.is_array_valid(final_x, dims, level + 1) {
                 return false;
             }
@@ -2262,7 +2527,7 @@ impl SourceBuilder {
             if inner == 0 {
                 return true;
             }
-            let final_x = abase + inner;
+            let final_x = self.array_pointer_address(abase, inner);
             if !self.is_array_empty_dims(final_x, dims, level + 1) {
                 return false;
             }
@@ -2270,15 +2535,64 @@ impl SourceBuilder {
         true
     }
 
-    fn is_array_empty_var(&self, var: &VarRef) -> bool {
-        let (addr, dims_opt, is_string) = {
-            let vb = var.borrow();
-            let dims: Vec<i32> = match &vb.dims {
-                Some(d) => d.iter().map(|x| x.size).collect(),
-                None => Vec::new(),
-            };
-            (vb.addr, Some(dims), vb.is_string())
+    fn sourcepawn_version(&self) -> (u32, u32) {
+        let f = self.file.borrow();
+        let dat = f.dat();
+        let end = dat.iter().position(|&b| b == 0).unwrap_or(0);
+        if end == 0 {
+            return (0, 0);
+        }
+        let text = match std::str::from_utf8(&dat[..end]) {
+            Ok(s) => s,
+            Err(_) => return (0, 0),
         };
+        let mut parts = text.split('.');
+        let major = parts.next().and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+        let minor = parts.next().and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+        (major, minor)
+    }
+
+    fn rtti_dims_reversed(&self) -> bool {
+        let (major, minor) = self.sourcepawn_version();
+        major > 1 || (major == 1 && minor >= 11)
+    }
+
+    fn uses_absolute_array_pointers(&self) -> bool {
+        true && self.rtti_dims_reversed()
+    }
+
+    fn array_pointer_address(&self, abase: i64, inner: i64) -> i64 {
+        if self.uses_absolute_array_pointers() {
+            inner
+        } else {
+            abase + inner
+        }
+    }
+
+    fn ordered_dims_from_rtti(&self, dims: Option<&[Dimension]>, from_rtti: bool) -> Vec<Dimension> {
+        let mut result = dims.map(|d| d.to_vec()).unwrap_or_default();
+        if true && from_rtti && self.rtti_dims_reversed() {
+            result.reverse();
+        }
+        result
+    }
+
+    fn ordered_var_dims(&self, var: &VarRef) -> Vec<Dimension> {
+        let vb = var.borrow();
+        self.ordered_dims_from_rtti(vb.dims.as_deref(), vb.rtti_type.is_some())
+    }
+
+    fn ordered_arg_dims(&self, arg: &Argument) -> Vec<Dimension> {
+        self.ordered_dims_from_rtti(arg.dims.as_deref(), arg.rtti_type.is_some())
+    }
+
+    fn is_array_empty_var(&self, var: &VarRef) -> bool {
+        let (addr, dims, is_string) = {
+            let vb = var.borrow();
+            let dims: Vec<i32> = self.ordered_var_dims(var).iter().map(|x| x.size).collect();
+            (vb.addr, dims, vb.is_string())
+        };
+        let dims_opt = Some(dims);
         let mut dims = dims_opt.unwrap();
         let last_dim_is_zero = !dims.is_empty() && *dims.last().unwrap() == 0;
         if is_string && !dims.is_empty() {
@@ -2299,7 +2613,7 @@ impl SourceBuilder {
         for i in 0..size {
             let abase = address + (i as i64) * 4;
             let inner = self.file.borrow().int32_from_data(abase) as i64;
-            let final_x = abase + inner;
+            let final_x = self.array_pointer_address(abase, inner);
             let s = self.file.borrow().string_from_data(final_x);
             let mut print_str = self.build_string(&s);
             if i != size - 1 {
@@ -2311,11 +2625,13 @@ impl SourceBuilder {
     }
 
     fn dump_string_array_var(&mut self, var: &VarRef, address: i64, level: usize) -> Result<String, String> {
-        let (dims_len, dim_size) = {
-            let vb = var.borrow();
-            let dims = vb.dims.as_ref().expect("null");
-            (dims.len(), dims[level].size)
-        };
+        let dims = self.ordered_var_dims(var);
+        self.dump_string_array_dims(&dims, address, level)
+    }
+
+    fn dump_string_array_dims(&mut self, dims: &[Dimension], address: i64, level: usize) -> Result<String, String> {
+        let dims_len = dims.len();
+        let dim_size = dims[level].size;
         if level == dims_len - 2 {
             return self.dump_string_array_plain(address, dim_size);
         }
@@ -2323,10 +2639,10 @@ impl SourceBuilder {
         for i in 0..dim_size {
             let abase = address + (i as i64) * 4;
             let inner = self.file.borrow().int32_from_data(abase) as i64;
-            let final_x = abase + inner;
+            let final_x = self.array_pointer_address(abase, inner);
             text.push_str(&self.prepare_output_line("{"));
             self.increase_indent();
-            text.push_str(&self.dump_string_array_var(var, final_x, level + 1)?);
+            text.push_str(&self.dump_string_array_dims(dims, final_x, level + 1)?);
             self.decrease_indent();
             if i == dim_size - 1 {
                 text.push_str(&self.prepare_output_line("}"));
@@ -2361,11 +2677,13 @@ impl SourceBuilder {
     }
 
     fn dump_array_var(&mut self, var: &VarRef, address: i64, level: usize) -> Result<String, String> {
-        let (dims_len, dim_size) = {
-            let vb = var.borrow();
-            let dims = vb.dims.as_ref().expect("null");
-            (dims.len(), dims[level].size)
-        };
+        let dims = self.ordered_var_dims(var);
+        self.dump_array_dims(&dims, address, level)
+    }
+
+    fn dump_array_dims(&mut self, dims: &[Dimension], address: i64, level: usize) -> Result<String, String> {
+        let dims_len = dims.len();
+        let dim_size = dims[level].size;
         if level == dims_len - 1 {
             return Ok(self.dump_array_plain(address, dim_size));
         }
@@ -2373,10 +2691,10 @@ impl SourceBuilder {
         for i in 0..dim_size {
             let abase = address + (i as i64) * 4;
             let inner = self.file.borrow().int32_from_data(abase) as i64;
-            let final_x = abase + inner;
+            let final_x = self.array_pointer_address(abase, inner);
             text.push_str(&self.prepare_output_line("{"));
             self.increase_indent();
-            text.push_str(&self.dump_array_var(var, final_x, level + 1)?);
+            text.push_str(&self.dump_array_dims(dims, final_x, level + 1)?);
             self.decrease_indent();
             if i == dim_size - 1 {
                 text.push_str(&self.prepare_output_line("}"));
@@ -2412,7 +2730,7 @@ impl SourceBuilder {
             let author = get_str(author_off as i64);
             let version = get_str(version_off as i64);
             let url = get_str(url_off as i64);
-            if self.syntax == OutputSyntax::Modern {
+            if true {
                 self.output_line("public Plugin myinfo =");
             } else {
                 self.output_line("public Plugin:myinfo =");
@@ -2441,7 +2759,7 @@ impl SourceBuilder {
             };
             let name_s = get_str(name_off as i64);
             let file_s = get_str(file_off as i64);
-            if self.syntax == OutputSyntax::Modern {
+            if true {
                 self.output_line(&format!("public Extension {} =", name));
             } else {
                 self.output_line(&format!("public Extension:{} =", name));
@@ -2468,7 +2786,7 @@ impl SourceBuilder {
             };
             let name_s = get_str(name_off as i64);
             let file_s = get_str(file_off as i64);
-            if self.syntax == OutputSyntax::Modern {
+            if true {
                 self.output_line(&format!("public SharedPlugin {} =", name));
             } else {
                 self.output_line(&format!("public SharedPlugin:{} =", name));
@@ -2496,7 +2814,7 @@ impl SourceBuilder {
             let fv = get_str(fv_off as i64);
             let date = get_str(date_off as i64);
             let time = get_str(time_off as i64);
-            if self.syntax == OutputSyntax::Modern {
+            if true {
                 self.output_line("public PlVers __version =");
             } else {
                 self.output_line("public PlVers:__version =");
@@ -2510,7 +2828,7 @@ impl SourceBuilder {
             self.decrease_indent();
             self.output_line("};");
         } else {
-            if self.syntax == OutputSyntax::Modern {
+            if true {
                 return self.write_modern_global(var);
             }
             let (is_string, dims_opt) = {
@@ -2592,17 +2910,18 @@ impl SourceBuilder {
     }
 
     fn write_modern_global(&mut self, var: &VarRef) -> Result<(), String> {
-        let (scope, name, addr, is_string, dims_opt, statevar) = {
+        let (scope, name, addr, is_string, dims, statevar) = {
             let vb = var.borrow();
             (
                 vb.scope,
                 vb.name.clone(),
                 vb.addr,
                 vb.is_string(),
-                vb.dims.clone(),
+                self.ordered_var_dims(var),
                 vb.statevar,
             )
         };
+        let dims_opt = if dims.is_empty() { None } else { Some(dims) };
         let prefix = if scope == Scope::Global { "" } else { "static " };
         let type_name = self.build_type_var_ref(var);
         let type_name = if let Some(rest) = type_name.strip_prefix("const ") {
@@ -2648,7 +2967,17 @@ impl SourceBuilder {
             let mut text = text;
             let value = self.file.borrow().int32_from_data(addr) as i64;
             if value != 0 {
-                text.push_str(&format!(" = {}", value));
+                if type_name == "float" {
+                    let f = f32::from_bits(value as u32);
+                    let lit = if f != 0.0 && f.abs() < 1e-30 {
+                        format!("view_as<float>({})", value as i32)
+                    } else {
+                        java_float_to_string(f)
+                    };
+                    text.push_str(&format!(" = {}", lit));
+                } else {
+                    text.push_str(&format!(" = {}", value));
+                }
             }
             text.push(';');
             if statevar {
@@ -2801,6 +3130,12 @@ impl SourceBuilder {
                 return name;
             }
         }
+        if let Some(rt) = &arg.rtti_type {
+            let ty = self.build_type_rtti(rt);
+            if !ty.is_empty() && !ty.starts_with('<') {
+                return format!("view_as<{}>({})", ty, expr);
+            }
+        }
         expr
     }
 
@@ -2846,10 +3181,35 @@ impl SourceBuilder {
     }
 
     fn sanitize_string_arg(&self, expr: String, arg: &Argument) -> String {
-        if !Self::arg_is_string_array(arg) {
+        let has_dims = arg.dims.as_ref().map(|d| !d.is_empty()).unwrap_or(false);
+        if !has_dims && !matches!(arg.vtype, VariableType::Array | VariableType::ArrayReference) {
             return expr;
         }
         Self::strip_scalar_index_suffix(expr)
+    }
+
+    fn sanitize_scalar_array_arg(&self, expr: String, node: &NodeRef, arg: &Argument) -> String {
+        let is_array_arg = arg.dims.as_ref().map(|d| !d.is_empty()).unwrap_or(false)
+            || matches!(arg.vtype, VariableType::Array | VariableType::ArrayReference | VariableType::Reference);
+        if is_array_arg || expr.is_empty() {
+            return expr;
+        }
+        if !expr.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return expr;
+        }
+        let var = match self.node_base_var(node) {
+            Some(v) => v,
+            None => return expr,
+        };
+        let vb = var.borrow();
+        let dims = vb.dims.as_ref().map(|d| d.len()).unwrap_or(0);
+        if dims > 0 {
+            return format!("{}{}", expr, "[0]".repeat(dims));
+        }
+        if matches!(vb.vtype, VariableType::Array | VariableType::ArrayReference) {
+            return format!("{}[0]", expr);
+        }
+        expr
     }
 
     fn sanitize_ref_arg(&self, expr: String, node: &NodeRef, arg: &Argument) -> String {
@@ -2946,6 +3306,59 @@ impl SourceBuilder {
         (includes, inc_types, inc_natives)
     }
 
+    fn rtti_arg_decl(&self, arg: &RttiType, index: usize) -> String {
+        let mut cur = arg.clone();
+        let mut is_const = cur.is_const;
+        let mut dims: Vec<String> = Vec::new();
+        while cur.is_array_type() {
+            if cur.is_const {
+                is_const = true;
+            }
+            if cur.typeflag == TypeFlag::FIXED_ARRAY && cur.data > 0 {
+                dims.push(format!("[{}]", cur.data));
+            } else {
+                dims.push("[]".to_string());
+            }
+            match cur.get_inner_type() {
+                Some(inner) => cur = (*inner).clone(),
+                None => break,
+            }
+        }
+        if cur.is_const {
+            is_const = true;
+        }
+        let mut ty = String::new();
+        if is_const {
+            ty.push_str("const ");
+        }
+        ty.push_str(&self.build_type_rtti(&Rc::new(cur)));
+        if arg.is_by_ref {
+            ty.push('&');
+        }
+        for d in dims.iter() {
+            ty.push_str(d);
+        }
+        format!("{} _arg{}", ty, index)
+    }
+
+    fn format_rtti_function_decl(&self, func: &RttiType) -> Option<String> {
+        if func.typeflag != TypeFlag::FUNCTION {
+            return None;
+        }
+        let ret = match func.get_inner_type() {
+            Some(rt) => self.build_type_rtti(&rt),
+            None => "void".to_string(),
+        };
+        let mut args: Vec<String> = Vec::new();
+        for (i, a) in func.arguments.iter().enumerate() {
+            args.push(self.rtti_arg_decl(a, i));
+        }
+        if func.is_variadic {
+            args.push("any ...".to_string());
+        }
+        Some(format!("function {}({})", ret, args.join(", ")))
+    }
+
     fn enumstruct_field_decl(&self, name: &str, rt: &Option<Rc<RttiType>>) -> String {
         let rt = match rt {
             Some(r) => r,
@@ -2979,7 +3392,7 @@ impl SourceBuilder {
             println!();
         }
 
-        let (enum_names, typedef_names, typeset_names, classdef_names, enumstruct_names, enumstruct_defs) = {
+        let (enum_names, typedef_names, typeset_names, classdef_names, enumstruct_names, enumstruct_defs, typedef_defs, typeset_defs) = {
             let file = self.file.borrow();
             (
                 file.rtti_enum_names(),
@@ -2988,6 +3401,8 @@ impl SourceBuilder {
                 file.rtti_classdef_names(),
                 file.rtti_enumstruct_names(),
                 file.enumstruct_defs.clone(),
+                file.typedef_defs.clone(),
+                file.typeset_defs.clone(),
             )
         };
         let all_struct_names: HashSet<String> = enumstruct_names.iter().cloned().collect();
@@ -3028,6 +3443,53 @@ impl SourceBuilder {
             }
             self.decrease_indent();
             self.output_line("}");
+            println!();
+        }
+
+        let mut emitted_any = false;
+        for td in typedef_defs.iter() {
+            if td.name.is_empty()
+                || STANDARD_TYPES.contains(&td.name.as_str())
+                || inc_types.contains(td.name.as_str())
+                || !td.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+            if let Some(rt) = &td.rtti_type {
+                if let Some(sig) = self.format_rtti_function_decl(rt) {
+                    self.output_line(&format!("typedef {} = {};", td.name, sig));
+                    emitted_any = true;
+                }
+            }
+        }
+        for ts in typeset_defs.iter() {
+            if ts.name.is_empty()
+                || STANDARD_TYPES.contains(&ts.name.as_str())
+                || inc_types.contains(ts.name.as_str())
+                || !ts.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+            let mut sigs: Vec<String> = Vec::new();
+            for f in ts.funcs.iter() {
+                if let Some(sig) = self.format_rtti_function_decl(f) {
+                    sigs.push(sig);
+                }
+            }
+            if sigs.is_empty() {
+                continue;
+            }
+            self.output_line(&format!("typeset {}", ts.name));
+            self.output_line("{");
+            self.increase_indent();
+            for sig in sigs.iter() {
+                self.output_line(&format!("{};", sig));
+            }
+            self.decrease_indent();
+            self.output_line("};");
+            emitted_any = true;
+        }
+        if emitted_any {
             println!();
         }
 
@@ -3087,11 +3549,11 @@ impl SourceBuilder {
                 return Ok(());
             }
         };
-        if self.syntax == OutputSyntax::Modern {
+        if true {
             self.write_modern_declarations()?;
         }
         for g in globals {
-            if self.syntax == OutputSyntax::Modern {
+            if true {
                 let name = g.borrow().name.clone();
                 if Self::is_standard_include_global(&name) {
                     continue;
@@ -3099,11 +3561,21 @@ impl SourceBuilder {
             }
             self.write_global(&g)?;
         }
+        if true {
+            let statics = self.file.borrow().static_globals.clone();
+            for g in statics {
+                let name = g.borrow().name.clone();
+                if Self::is_standard_include_global(&name) {
+                    continue;
+                }
+                self.write_global(&g)?;
+            }
+        }
         Ok(())
     }
 
     pub fn write_failed_stub(&mut self, f: &FuncRef) {
-        if self.syntax != OutputSyntax::Modern {
+        if false {
             return;
         }
         let fb = f.borrow();
@@ -3139,6 +3611,8 @@ impl SourceBuilder {
         self.declared_names.borrow_mut().clear();
         *self.function_started.borrow_mut() = false;
         self.temp_alias.borrow_mut().clear();
+        self.pending_string_locals.borrow_mut().clear();
+        self.stored_string_locals.borrow_mut().clear();
         *self.spare_temp.borrow_mut() = None;
     }
 
@@ -3150,7 +3624,7 @@ impl SourceBuilder {
         let source = root.source.clone().expect("null");
         let pc = source.borrow().lir.borrow().pc;
         let f_opt = self.file.borrow().lookup_function(pc);
-        let mm_info = if self.syntax == OutputSyntax::Modern {
+        let mm_info = if true {
             f_opt.as_ref().and_then(|f| self.methodmap_member_info(f))
         } else {
             None

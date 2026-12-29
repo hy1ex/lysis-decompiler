@@ -608,6 +608,16 @@ impl TypeBuilder {
         let mut d = TypeDecoder { data: rtti_data, pos: offset, is_const: false };
         d.decode_function()
     }
+
+    pub fn typeset_from_offset(rtti_data: &[u8], offset: usize) -> Result<Vec<Rc<RttiType>>, String> {
+        let mut d = TypeDecoder { data: rtti_data, pos: offset, is_const: false };
+        let count = d.read_byte()? as u8 as usize;
+        let mut funcs = Vec::with_capacity(count);
+        for _ in 0..count {
+            funcs.push(d.decode_new()?);
+        }
+        Ok(funcs)
+    }
 }
 
 // Used only so Reader import stays referenced if needed elsewhere.

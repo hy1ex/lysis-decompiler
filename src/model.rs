@@ -534,6 +534,18 @@ pub struct EnumStructDef {
     pub fields: Vec<EnumStructField>,
 }
 
+#[derive(Clone)]
+pub struct TypedefDef {
+    pub name: String,
+    pub rtti_type: Option<Rc<RttiType>>,
+}
+
+#[derive(Clone)]
+pub struct TypesetDef {
+    pub name: String,
+    pub funcs: Vec<Rc<RttiType>>,
+}
+
 pub struct Native {
     pub sig: Signature,
     pub index: i32,

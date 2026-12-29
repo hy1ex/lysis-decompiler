@@ -100,7 +100,7 @@ impl<'a> ForwardTypePropagation<'a> {
             NodeType::GenArray => {
                 let pc = genarray_pc(node);
                 let off = genarray_offset(node);
-                let var = self.graph.file.borrow().lookup_variable(pc, off, Scope::Local);
+                let var = self.lookup_local_var(pc, off);
                 genarray_set_var(node, var.clone());
                 let n = node_num_operands(node);
                 for i in 0..n {
@@ -122,10 +122,46 @@ impl<'a> ForwardTypePropagation<'a> {
         }
     }
 
+    fn lookup_local_var(&self, pc: i64, offset: i64) -> Option<VarRef> {
+        {
+            let file = self.graph.file.borrow();
+            if let Some(v) = file.lookup_variable(pc, offset, Scope::Local) {
+                return Some(v);
+            }
+        }
+        let func = self.graph.function.as_ref()?;
+        let (fstart, fend) = {
+            let fb = func.borrow();
+            (fb.code_start(), fb.code_end())
+        };
+        let file = self.graph.file.borrow();
+        let mut best: Option<(i64, VarRef)> = None;
+        for var in &file.variables {
+            let vb = var.borrow();
+            if vb.scope != Scope::Local || vb.addr != offset {
+                continue;
+            }
+            if vb.code_end < fstart || vb.code_start > fend {
+                continue;
+            }
+            let dist = if pc >= vb.code_start && pc < vb.code_end {
+                0
+            } else if pc < vb.code_start {
+                vb.code_start - pc
+            } else {
+                pc - vb.code_end
+            };
+            if best.as_ref().map(|(d, _)| dist < *d).unwrap_or(true) {
+                best = Some((dist, var.clone()));
+            }
+        }
+        best.map(|(_, v)| v)
+    }
+
     fn visit_declare_local(&self, local: &NodeRef) {
         let pc = local_pc(local);
         let offset = local_offset(local);
-        let var = self.graph.file.borrow().lookup_variable(pc, offset, Scope::Local);
+        let var = self.lookup_local_var(pc, offset);
         local_set_var(local, var.clone());
         if let Some(var) = var {
             let (tu_opt, is_float, tag, rtti) = {

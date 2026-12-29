@@ -36,6 +36,7 @@ pub struct PawnFile {
     pub functions: Option<Vec<FuncRef>>,
     pub publics: Option<Vec<Public>>,
     pub globals: Option<Vec<VarRef>>,
+    pub static_globals: Vec<VarRef>,
     pub variables: Vec<VarRef>,
     pub tags: Option<Vec<TagRef>>,
     pub code: Code,
@@ -46,6 +47,8 @@ pub struct PawnFile {
     pub debug_lines: Option<Vec<DebugLine>>,
     pub debug_header: DebugHeader,
     pub enumstruct_defs: Vec<EnumStructDef>,
+    pub typedef_defs: Vec<TypedefDef>,
+    pub typeset_defs: Vec<TypesetDef>,
 }
 
 fn empty_code() -> Code {
@@ -297,6 +300,7 @@ impl PawnFile {
             functions: None,
             publics: None,
             globals: None,
+            static_globals: Vec::new(),
             variables: Vec::new(),
             tags: None,
             code: empty_code(),
@@ -307,6 +311,8 @@ impl PawnFile {
             debug_lines: None,
             debug_header: DebugHeader::default(),
             enumstruct_defs: Vec::new(),
+            typedef_defs: Vec::new(),
+            typeset_defs: Vec::new(),
         }
     }
 
@@ -1478,6 +1484,45 @@ fn parse_sourcepawn(binary_in: Vec<u8>) -> Result<PawnFile, String> {
         }
     }
 
+    if let Some(rtti_data) = rtti_data_bytes.clone() {
+        if let Some(sc) = sections.get("rtti.typedefs").cloned() {
+            let mut br = Reader::new_at(&binary[sc.dataoffs as usize..(sc.dataoffs + sc.size) as usize], 0);
+            let _hdr = br.read_u32();
+            let rowsize = br.read_u32() as usize;
+            let rowcount = br.read_u32() as usize;
+            let mut defs: Vec<TypedefDef> = Vec::with_capacity(rowcount);
+            for _ in 0..rowcount {
+                let nameoffs = br.read_u32() as i64;
+                let typeid = br.read_u32();
+                let name = read_string(&binary, names_offset as i64 + nameoffs);
+                let rtti_type = TypeBuilder::type_from_type_id(&rtti_data, typeid).ok();
+                defs.push(TypedefDef { name, rtti_type });
+                if rowsize > 8 {
+                    br.skip(rowsize - 8);
+                }
+            }
+            file.typedef_defs = defs;
+        }
+        if let Some(sc) = sections.get("rtti.typesets").cloned() {
+            let mut br = Reader::new_at(&binary[sc.dataoffs as usize..(sc.dataoffs + sc.size) as usize], 0);
+            let _hdr = br.read_u32();
+            let rowsize = br.read_u32() as usize;
+            let rowcount = br.read_u32() as usize;
+            let mut defs: Vec<TypesetDef> = Vec::with_capacity(rowcount);
+            for _ in 0..rowcount {
+                let nameoffs = br.read_u32() as i64;
+                let signature = br.read_u32() as usize;
+                let name = read_string(&binary, names_offset as i64 + nameoffs);
+                let funcs = TypeBuilder::typeset_from_offset(&rtti_data, signature).unwrap_or_default();
+                defs.push(TypesetDef { name, funcs });
+                if rowsize > 8 {
+                    br.skip(rowsize - 8);
+                }
+            }
+            file.typeset_defs = defs;
+        }
+    }
+
     if let (Some(sc), Some(rtti_data)) = (
         sections.get("rtti.enumstruct_fields").cloned(),
         rtti_data_bytes.clone(),
@@ -1575,6 +1620,7 @@ fn parse_sourcepawn(binary_in: Vec<u8>) -> Result<PawnFile, String> {
             let rt_rowcount = br.read_u32() as usize;
             let mut locals: Vec<VarRef> = file.variables.clone();
             let mut globals: Vec<VarRef> = file.globals.clone().unwrap_or_default();
+            let mut static_globals: Vec<VarRef> = file.static_globals.clone();
             for _ in 0..rt_rowcount {
                 let address = br.read_i32();
                 let scope_byte = br.read_byte();
@@ -1610,6 +1656,9 @@ fn parse_sourcepawn(binary_in: Vec<u8>) -> Result<PawnFile, String> {
                     Some(ty),
                 );
                 if scope != Scope::Global {
+                    if section_name == ".dbg.globals" && scope == Scope::Static {
+                        static_globals.push(var.clone());
+                    }
                     locals.push(var);
                 } else {
                     let mut existing_idx: Option<usize> = None;
@@ -1634,8 +1683,10 @@ fn parse_sourcepawn(binary_in: Vec<u8>) -> Result<PawnFile, String> {
                 }
             }
             globals.sort_by(|a, b| ((a.borrow().addr - b.borrow().addr) as i32).cmp(&0));
+            static_globals.sort_by(|a, b| ((a.borrow().addr - b.borrow().addr) as i32).cmp(&0));
             file.variables = locals;
             file.globals = Some(globals);
+            file.static_globals = static_globals;
         }
     }
 

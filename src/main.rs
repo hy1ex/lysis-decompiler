@@ -21,7 +21,7 @@ use crate::nodebuilder::NodeBuilder;
 use crate::nodes::NodeGraph;
 use crate::pawnfile::PawnFile;
 use crate::source_structure::SourceStructureBuilder;
-use crate::sourcebuilder::{OutputSyntax, SourceBuilder};
+use crate::sourcebuilder::SourceBuilder;
 use crate::typeprop::{BackwardTypePropagation, ForwardTypePropagation};
 use std::cell::RefCell;
 use std::io::Write;
@@ -53,17 +53,31 @@ pub fn preprocess_method(file: Rc<RefCell<PawnFile>>, func: FuncRef) -> Result<(
     if func.borrow().code_end() == code_len + 1 {
         func.borrow_mut().set_code_end(mp.get_exit_pc() - 4);
     }
+    let hidden_return_arg = {
+        let fb = func.borrow();
+        fb.return_type()
+            .map(|rt| {
+                let ret = if rt.get_type_flag() == crate::types::TypeFlag::FUNCTION {
+                    rt.get_inner_type()
+                } else {
+                    Some(rt.clone())
+                };
+                ret.map(|r| r.is_array_type()).unwrap_or(false)
+            })
+            .unwrap_or(false)
+    };
+    let expected_nargs = if hidden_return_arg && nargs > 0 { nargs - 1 } else { nargs };
     let need_args = {
         let fb = func.borrow();
         match fb.args() {
             None => true,
-            Some(a) => a.len() < nargs as usize,
+            Some(a) => a.len() < expected_nargs as usize,
         }
     };
     if need_args {
         let mut args: Vec<Argument> = Vec::new();
         let mut start: usize = 0;
-        let num = nargs as usize;
+        let num = expected_nargs as usize;
         {
             let fb = func.borrow();
             if let Some(existing) = fb.args() {
@@ -157,40 +171,16 @@ pub fn dump_method(
 }
 
 fn usage() {
-    eprintln!("usage: lysis [--syntax old|modern] <file.smx> or <file.amxx> or <file.amx>");
+    eprintln!("usage: lysis <file.smx> or <file.amxx> or <file.amx>");
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let mut syntax = OutputSyntax::Modern;
     let mut path: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
         let arg = &args[i];
-        if arg == "--syntax" {
-            i += 1;
-            if i >= args.len() {
-                usage();
-                return;
-            }
-            match OutputSyntax::parse(&args[i]) {
-                Some(s) => syntax = s,
-                None => {
-                    eprintln!("unknown syntax mode: {}", args[i]);
-                    usage();
-                    return;
-                }
-            }
-        } else if let Some(value) = arg.strip_prefix("--syntax=") {
-            match OutputSyntax::parse(value) {
-                Some(s) => syntax = s,
-                None => {
-                    eprintln!("unknown syntax mode: {}", value);
-                    usage();
-                    return;
-                }
-            }
-        } else if arg.starts_with("--") {
+        if arg.starts_with("--") {
             eprintln!("unknown option: {}", arg);
             usage();
             return;
@@ -241,7 +231,7 @@ fn main() {
         i += 1;
     }
 
-    let mut source = SourceBuilder::with_syntax(file.clone(), syntax);
+    let mut source = SourceBuilder::new(file.clone());
     if let Err(e) = source.write_globals() {
         eprintln!("{}", e);
     }
@@ -255,7 +245,7 @@ fn main() {
                 None => break,
             }
         };
-        if syntax == OutputSyntax::Modern && source.is_standard_include_function(&fun) {
+        if source.is_standard_include_function(&fun) {
             i += 1;
             continue;
         }
@@ -267,13 +257,9 @@ fn main() {
                 println!();
                 println!("/* ERROR! {} */", e);
                 let name = fun.borrow().sig.name.clone();
-                if syntax == OutputSyntax::Modern {
-                    println!("// function \"{}\" (number {})", name, i);
-                } else {
-                    println!(" function \"{}\" (number {})", name, i);
-                }
+                println!("// function \"{}\" (number {})", name, i);
                 source.recover_from_error();
-                if syntax == OutputSyntax::Modern && !source.function_was_started() {
+                if !source.function_was_started() {
                     source.write_failed_stub(&fun);
                 }
             }
