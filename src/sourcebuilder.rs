@@ -23,6 +23,7 @@ pub struct SourceBuilder {
     pending_string_locals: RefCell<HashMap<String, String>>,
     stored_string_locals: RefCell<HashMap<String, String>>,
     spare_temp: RefCell<Option<String>>,
+    local_aliases: RefCell<HashMap<String, String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,7 +55,43 @@ impl SourceBuilder {
             pending_string_locals: RefCell::new(HashMap::new()),
             stored_string_locals: RefCell::new(HashMap::new()),
             spare_temp: RefCell::new(None),
+            local_aliases: RefCell::new(HashMap::new()),
         }
+    }
+
+    fn resolve_local_name(&self, name: &str) -> String {
+        match self.local_aliases.borrow().get(name) {
+            Some(v) => v.clone(),
+            None => name.to_string(),
+        }
+    }
+
+    fn strip_self_arg(lhs: &str, mut rhs: String) -> String {
+        let simple_lhs = !lhs.is_empty()
+            && lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if simple_lhs && rhs.ends_with(')') {
+            let suffix = format!(", {})", lhs);
+            if rhs.ends_with(&suffix) {
+                let cut = rhs.len() - suffix.len();
+                rhs = format!("{})", &rhs[..cut]);
+            }
+        }
+        rhs
+    }
+
+    fn var_is_class_type(var: &VarRef) -> bool {
+        let vb = var.borrow();
+        let mut cur = match &vb.rtti_type {
+            Some(rt) => rt.clone(),
+            None => return false,
+        };
+        while cur.is_array_type() {
+            match cur.get_inner_type() {
+                Some(inner) => cur = inner,
+                None => break,
+            }
+        }
+        cur.get_type_flag() == TypeFlag::CLASSDEF
     }
     pub fn reset(&mut self) {
         self.indent.clear();
@@ -223,16 +260,39 @@ impl SourceBuilder {
 
     fn write_methodmap_signature(&self, f: &FuncRef, info: &MethodmapMemberInfo) -> Result<(), String> {
         let args = f.borrow().args().cloned().unwrap_or_default();
+        let is_ctor = info.kind == MethodmapMemberKind::Method && info.name == info.class;
         let skip_first = match info.kind {
-            MethodmapMemberKind::Method => !info.is_static,
+            MethodmapMemberKind::Method => {
+                if is_ctor {
+                    false
+                } else {
+                    !info.is_static
+                }
+            }
             MethodmapMemberKind::PropertyGet | MethodmapMemberKind::PropertySet => true,
         };
+        let (mut shown, mut variadic) = Self::split_variadic_args(&args);
+        if !variadic
+            && f.borrow()
+                .sig
+                .rtti_type
+                .as_ref()
+                .map(|rt| rt.is_variadic)
+                .unwrap_or(false)
+            && !shown.is_empty()
+        {
+            shown = &shown[..shown.len() - 1];
+            variadic = true;
+        }
         let mut decl_args: Vec<String> = Vec::new();
-        for (i, arg) in args.iter().enumerate() {
+        for (i, arg) in shown.iter().enumerate() {
             if skip_first && i == 0 {
                 continue;
             }
             decl_args.push(self.build_arg_declaration(arg));
+        }
+        if variadic {
+            decl_args.push("any ...".to_string());
         }
         let args_str = decl_args.join(", ");
         let state = self.build_state_signature(f);
@@ -244,9 +304,13 @@ impl SourceBuilder {
                 println!("{}public set({}){}", self.indent, args_str, state);
             }
             MethodmapMemberKind::Method => {
-                let ret = self.build_type_function(f);
-                let prefix = if info.is_static { "public static" } else { "public" };
-                println!("{}{} {} {}({}){}", self.indent, prefix, ret, info.name, args_str, state);
+                if is_ctor {
+                    println!("{}public {}({}){}", self.indent, info.name, args_str, state);
+                } else {
+                    let ret = self.build_type_function(f);
+                    let prefix = if info.is_static { "public static" } else { "public" };
+                    println!("{}{} {} {}({}){}", self.indent, prefix, ret, info.name, args_str, state);
+                }
             }
         }
         Ok(())
@@ -302,12 +366,10 @@ impl SourceBuilder {
         let mut prefix = String::new();
         let mut suffix = String::new();
         if let Some(dims) = dims {
-            let dynamic_char_2d = dims.len() >= 2
-                && dims[0].size < 1
-                && (type_name == "char" || type_name == "const char");
+            let has_dynamic = dims.iter().any(|d| d.size < 1);
             if dims.len() == 1 && dims[0].size < 1 {
                 prefix.push_str("[]");
-            } else if dynamic_char_2d {
+            } else if has_dynamic && dims.len() >= 2 {
                 for _ in dims.iter() {
                     suffix.push_str("[]");
                 }
@@ -755,7 +817,7 @@ impl SourceBuilder {
                     if let Some(s) = self.stored_string_locals.borrow().get(&name).cloned() {
                         return Ok(s);
                     }
-                    return Ok(name);
+                    return Ok(self.resolve_local_name(&name));
                 }
                 Ok(v.borrow().name.clone())
             }
@@ -948,6 +1010,13 @@ impl SourceBuilder {
                                     let idx_s = self.build_expression(idx)?;
                                     expr = format!("{}[{}]", expr, idx_s);
                                 }
+                                while expr.matches('[').count() > dims {
+                                    if let Some(pos) = expr.find("[0]") {
+                                        expr.replace_range(pos..pos + 3, "");
+                                    } else {
+                                        break;
+                                    }
+                                }
                                 return Ok(expr);
                             }
                         }
@@ -1080,6 +1149,7 @@ impl SourceBuilder {
     fn build_unary(&self, unary: &NodeRef) -> Result<String, String> {
         let rhs = node_get_operand(unary, 0).expect("null");
         let rhs_s = self.build_expression(&rhs)?;
+        let rhs_s = self.scalarize_expr(&rhs, rhs_s);
         Ok(format!("{}{}", Self::spop(unary_spop(unary))?, rhs_s))
     }
 
@@ -1183,9 +1253,16 @@ impl SourceBuilder {
                 }
             }
         }
+        let op = Self::spop(binary_spop(binary))?;
         let lhs_s = self.build_expression(&lhs)?;
         let rhs_s = self.build_expression(&rhs)?;
-        Ok(format!("{} {} {}", lhs_s, Self::spop(binary_spop(binary))?, rhs_s))
+        let is_cmp = matches!(op.as_str(), "==" | "!=" | "<" | ">" | "<=" | ">=");
+        if is_cmp {
+            let lhs_s = self.scalarize_expr(&lhs, lhs_s);
+            let rhs_s = self.scalarize_expr(&rhs, rhs_s);
+            return Ok(format!("{} {} {}", lhs_s, op, rhs_s));
+        }
+        Ok(format!("{} {} {}", lhs_s, op, rhs_s))
     }
 
     fn resolve_temp_name(&self, name: &str) -> String {
@@ -1209,7 +1286,7 @@ impl SourceBuilder {
                         if let Some(expr) = self.enumstruct_scalar_expr(&v) {
                             return Ok(expr);
                         }
-                        Ok(v.borrow().name.clone())
+                        Ok(self.resolve_local_name(&v.borrow().name))
                     }
                     None => panic!("null"),
                 }
@@ -1394,6 +1471,7 @@ impl SourceBuilder {
                     text = self.sanitize_string_arg(text, arg);
                     text = self.sanitize_multidim_arg(text, arg);
                     text = self.sanitize_scalar_array_arg(text, &input, arg);
+                    text = self.sanitize_nested_array_arg(text, &input, arg);
                     text = self.sanitize_callback_arg(text, &input, arg);
                     text = self.sanitize_enumstruct_array_arg(text, &input, arg, callee);
                 }
@@ -1566,18 +1644,23 @@ impl SourceBuilder {
                     rhs = format!("{}[0]", rhs);
                 }
             }
-        }
-        if store_spop(store) == SPOpcode::nop {
-            let simple_lhs = !lhs.is_empty()
-                && lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            if simple_lhs && rhs.ends_with(')') {
-                let suffix = format!(", {})", lhs);
-                if rhs.ends_with(&suffix) {
-                    let cut = rhs.len() - suffix.len();
-                    rhs = format!("{})", &rhs[..cut]);
+            if !l_is_scalar
+                && store_spop(store) == SPOpcode::nop
+                && node_type(&op1) == NodeType::Constant
+                && !lhs.is_empty()
+                && lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '[' || c == ']')
+            {
+                // Assigning a plain scalar to an array variable is only valid after
+                // indexing to the element.
+                if let Some(lvar) = self.node_base_var(&op0) {
+                    let missing = Self::var_dims_len(&lvar).saturating_sub(self.array_ref_depth(&op0));
+                    if missing > 0 {
+                        lhs = format!("{}{}", lhs, "[0]".repeat(missing));
+                    }
                 }
             }
         }
+        rhs = Self::strip_self_arg(&lhs, rhs);
         let eq = if store_spop(store) == SPOpcode::nop {
             "=".to_string()
         } else {
@@ -1648,6 +1731,7 @@ impl SourceBuilder {
                 pending_string_locals: RefCell::new(HashMap::new()),
                 stored_string_locals: RefCell::new(HashMap::new()),
                 spare_temp: RefCell::new(None),
+                local_aliases: RefCell::new(HashMap::new()),
             };
             if let Some(text) = me.build_inline_array_use(ia, &tu, &use_node)? {
                 return Ok(text);
@@ -1705,7 +1789,7 @@ impl SourceBuilder {
             NodeType::Boolean => Ok(if bool_value(node) { "true".to_string() } else { "false".to_string() }),
             NodeType::Float => {
                 let f = float_value(node);
-                if true && f != 0.0 && f.abs() < 1e-30 {
+                if true && f != 0.0 && (f.abs() < 1e-30 || !f.is_finite()) {
                     Ok(format!("view_as<float>({})", f.to_bits() as i32))
                 } else {
                     Ok(java_float_to_string(f))
@@ -1756,7 +1840,23 @@ impl SourceBuilder {
                             return Ok(s);
                         }
                     }
-                    Ok(name)
+                    let vb = v.borrow();
+                    let is_dyn_arr = matches!(vb.vtype, VariableType::Array | VariableType::ArrayReference)
+                        && vb.dims.as_ref().map(|d| d.iter().any(|x| x.size < 1)).unwrap_or(false);
+                    drop(vb);
+                    let is_declared_here = self
+                        .declared_names
+                        .borrow()
+                        .iter()
+                        .any(|sc| sc.contains(&name));
+                    if is_dyn_arr && !is_declared_here {
+                        if let Some(lv) = local_value(node) {
+                            if node_type(&lv) == NodeType::Constant && constant_value(&lv) != 0 {
+                                return Ok(self.build_constant(&lv));
+                            }
+                        }
+                    }
+                    Ok(self.resolve_local_name(&name))
                 }
                 None => panic!("null"),
             },
@@ -1858,6 +1958,9 @@ impl SourceBuilder {
             return None;
         }
         let text = String::from_utf8_lossy(bytes).to_string();
+        if STANDARD_NATIVES.contains(&text.as_str()) || STANDARD_TYPES.contains(&text.as_str()) {
+            return None;
+        }
         Some(self.build_string(&text))
     }
 
@@ -1894,6 +1997,26 @@ impl SourceBuilder {
         let var = local_var(local).expect("null");
         let decl = self.build_var_declaration(&var);
         let value = local_value(local);
+        let value_is_const_nonzero = value
+            .as_ref()
+            .map(|v| node_type(v) == NodeType::Constant && constant_value(v) != 0)
+            .unwrap_or(false);
+        let value_is_bogus_class_const =
+            value_is_const_nonzero && Self::var_is_class_type(&var);
+        let value_is_bogus_dyn_array = value_is_const_nonzero && {
+            let vb = var.borrow();
+            let dyn_dims = vb
+                .dims
+                .as_ref()
+                .map(|d| d.iter().any(|x| x.size < 1))
+                .unwrap_or(false);
+            dyn_dims
+                && (vb.is_string()
+                    || matches!(vb.vtype, VariableType::Array | VariableType::ArrayReference))
+        };
+        if value_is_bogus_dyn_array {
+            return Ok(());
+        }
         if true {
             let vname = var.borrow().name.clone();
             let already_declared = {
@@ -1910,6 +2033,9 @@ impl SourceBuilder {
                 }
             };
             if already_declared {
+                if value_is_bogus_class_const {
+                    return Ok(());
+                }
                 if let Some(v) = value {
                     if node_type(&v) == NodeType::Constant {
                         if let Some(lit) = self.string_literal_at_address(constant_value(&v)) {
@@ -1927,7 +2053,21 @@ impl SourceBuilder {
                     } else {
                         self.build_expression(&v)?
                     };
-                    self.output_line(&format!("{} = {};", vname, expr));
+                    let expr = Self::strip_self_arg(&vname, expr);
+                    let (is_arr, arr_dims) = {
+                        let vb = var.borrow();
+                        (
+                            matches!(vb.vtype, VariableType::Array | VariableType::ArrayReference)
+                                || vb.dims.as_ref().map(|d| !d.is_empty()).unwrap_or(false),
+                            Self::var_dims_len(&var),
+                        )
+                    };
+                    if is_arr && node_type(&v) == NodeType::Constant {
+                        let target = format!("{}{}", vname, "[0]".repeat(arr_dims.max(1)));
+                        self.output_line(&format!("{} = {};", target, expr));
+                    } else {
+                        self.output_line(&format!("{} = {};", vname, expr));
+                    }
                 }
                 return Ok(());
             }
@@ -1940,6 +2080,10 @@ impl SourceBuilder {
                 Some(v) => v,
             };
             if node_type(&value) == NodeType::Constant && constant_value(&value) == 0 {
+                self.output_line(&format!("{};", decl));
+                return Ok(());
+            }
+            if value_is_bogus_class_const {
                 self.output_line(&format!("{};", decl));
                 return Ok(());
             }
@@ -1956,7 +2100,7 @@ impl SourceBuilder {
                     return Ok(());
                 }
             }
-            let expr = self.build_expression(&value)?;
+            let expr = Self::strip_self_arg(&vname, self.build_expression(&value)?);
             let mut decl = decl;
             self.strip_empty_dim_for_ref(&mut decl, &value, &expr);
             let is_empty_braces = !expr.is_empty()
@@ -1972,7 +2116,8 @@ impl SourceBuilder {
                 self.output_line(&format!("{};", decl));
                 self.output_line(&format!("{} = {};", vname, expr));
             } else {
-                self.output_line(&format!("{} = {};", decl, expr));
+                let decl_rhs = Self::strip_self_arg(&vname, expr);
+                self.output_line(&format!("{} = {};", decl, decl_rhs));
             }
             return Ok(());
         }
@@ -2178,6 +2323,53 @@ impl SourceBuilder {
         }
     }
 
+    fn scalarize_expr(&self, node: &NodeRef, text: String) -> String {
+        if text.is_empty() {
+            return text;
+        }
+        if !matches!(
+            node_type(node),
+            NodeType::ArrayRef
+                | NodeType::LocalRef
+                | NodeType::Load
+                | NodeType::DeclareLocal
+                | NodeType::GenArray
+        ) {
+            return text;
+        }
+        let var = match self.node_base_var(node) {
+            Some(v) => v,
+            None => return text,
+        };
+        if let Some(def) = self.var_enumstruct_def(&var) {
+            if let Some(fname) = text.rsplit('.').next() {
+                if let Some(field) = def.fields.iter().find(|f| f.name == fname) {
+                    let is_arr = field
+                        .rtti_type
+                        .as_ref()
+                        .map(|rt| rt.is_array_type())
+                        .unwrap_or(false);
+                    if is_arr && !text.ends_with(']') {
+                        return format!("{}[0]", text);
+                    }
+                }
+            }
+            return text;
+        }
+        let dims = Self::var_dims_len(&var);
+        if dims > 0 {
+            let depth = text.matches('[').count();
+            if depth < dims
+                && text.chars().all(|c| {
+                    c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '[' || c == ']'
+                })
+            {
+                return format!("{}{}", text, "[0]".repeat(dims - depth));
+            }
+        }
+        text
+    }
+
     fn build_logic_expr(&self, node: &LogicNode) -> Result<String, String> {
         match node {
             LogicNode::SubChain(sub) => {
@@ -2187,7 +2379,10 @@ impl SourceBuilder {
                 }
                 Ok(format!("({})", text))
             }
-            LogicNode::Expr(expr) => self.build_expression(expr),
+            LogicNode::Expr(expr) => {
+                let text = self.build_expression(expr)?;
+                Ok(self.scalarize_expr(expr, text))
+            }
         }
     }
 
@@ -2252,14 +2447,18 @@ impl SourceBuilder {
             if invert {
                 if node_type(&op0) == NodeType::Unary && unary_spop(&op0) == SPOpcode::not {
                     let inner = node_get_operand(&op0, 0).expect("null");
-                    cond = self.build_expression(&inner)?;
+                    let text = self.build_expression(&inner)?;
+                    cond = self.scalarize_expr(&inner, text);
                 } else if node_type(&op0) == NodeType::Load {
-                    cond = format!("!{}", self.build_expression(&op0)?);
+                    let text = self.build_expression(&op0)?;
+                    cond = format!("!{}", self.scalarize_expr(&op0, text));
                 } else {
-                    cond = format!("!({})", self.build_expression(&op0)?);
+                    let text = self.build_expression(&op0)?;
+                    cond = format!("!({})", self.scalarize_expr(&op0, text));
                 }
             } else {
-                cond = self.build_expression(&op0)?;
+                let text = self.build_expression(&op0)?;
+                cond = self.scalarize_expr(&op0, text);
             }
         }
         self.output_line(&format!("if ({})", cond));
@@ -2315,7 +2514,8 @@ impl SourceBuilder {
             let jcc = nb_last(src);
             if node_type(&jcc) == NodeType::JumpCondition {
                 let op0 = node_get_operand(&jcc, 0).expect("null");
-                cond = self.build_expression(&op0)?;
+                let text = self.build_expression(&op0)?;
+                cond = self.scalarize_expr(&op0, text);
             } else {
                 cond = "true".to_string();
             }
@@ -2367,7 +2567,8 @@ impl SourceBuilder {
             let last = nb_last(src);
             if node_type(&last) == NodeType::JumpCondition {
                 let op0 = node_get_operand(&last, 0).expect("null");
-                cond = self.build_expression(&op0)?;
+                let text = self.build_expression(&op0)?;
+                cond = self.scalarize_expr(&op0, text);
             } else {
                 if node_type(&last) == NodeType::Jump {
                     let target = jump_target(&last).expect("null");
@@ -2392,7 +2593,8 @@ impl SourceBuilder {
         };
         let last = nb_last(&source);
         let op0 = node_get_operand(&last, 0).expect("null");
-        let cond = self.build_expression(&op0)?;
+        let text = self.build_expression(&op0)?;
+        let cond = self.scalarize_expr(&op0, text);
         self.output_line(&format!("switch ({})", cond));
         self.output_line("{");
         self.increase_indent();
@@ -3194,6 +3396,9 @@ impl SourceBuilder {
         if is_array_arg || expr.is_empty() {
             return expr;
         }
+        if expr.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+            return expr;
+        }
         if !expr.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return expr;
         }
@@ -3208,6 +3413,38 @@ impl SourceBuilder {
         }
         if matches!(vb.vtype, VariableType::Array | VariableType::ArrayReference) {
             return format!("{}[0]", expr);
+        }
+        expr
+    }
+
+    fn sanitize_nested_array_arg(&self, expr: String, node: &NodeRef, arg: &Argument) -> String {
+        let mut arg_dims = arg.dims.as_ref().map(|d| d.len()).unwrap_or(0);
+        if arg_dims == 0 {
+            if let Some(rt) = &arg.rtti_type {
+                let mut cur = rt.clone();
+                while cur.is_array_type() {
+                    arg_dims += 1;
+                    match cur.get_inner_type() {
+                        Some(inner) => cur = inner,
+                        None => break,
+                    }
+                }
+            }
+        }
+        if arg_dims == 0 || expr.contains('[') {
+            return expr;
+        }
+        if !expr.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return expr;
+        }
+        let var = match self.node_base_var(node) {
+            Some(v) => v,
+            None => return expr,
+        };
+        let vb = var.borrow();
+        let var_dims = vb.dims.as_ref().map(|d| d.len()).unwrap_or(0);
+        if var_dims > arg_dims {
+            return format!("{}{}", expr, "[0]".repeat(var_dims - arg_dims));
         }
         expr
     }
@@ -3331,14 +3568,25 @@ impl SourceBuilder {
         if is_const {
             ty.push_str("const ");
         }
-        ty.push_str(&self.build_type_rtti(&Rc::new(cur)));
+        let base = self.build_type_rtti(&Rc::new(cur));
+        if is_const && base.starts_with("const ") {
+            ty.push_str(&base[6..]);
+        } else {
+            ty.push_str(&base);
+        }
         if arg.is_by_ref {
             ty.push('&');
         }
+        let mut dyn_prefix = String::new();
+        let mut fixed_suffix = String::new();
         for d in dims.iter() {
-            ty.push_str(d);
+            if d == "[]" {
+                dyn_prefix.push_str(d);
+            } else {
+                fixed_suffix.push_str(d);
+            }
         }
-        format!("{} _arg{}", ty, index)
+        format!("{}{} _arg{}{}", ty, dyn_prefix, index, fixed_suffix)
     }
 
     fn format_rtti_function_decl(&self, func: &RttiType) -> Option<String> {
@@ -3406,6 +3654,43 @@ impl SourceBuilder {
             )
         };
         let all_struct_names: HashSet<String> = enumstruct_names.iter().cloned().collect();
+        let scripted_mm_classes: HashSet<String> = {
+            let file = self.file.borrow();
+            let mut set = HashSet::new();
+            if let Some(fs) = file.functions.as_ref() {
+                for f in fs.iter() {
+                    let nm = f.borrow().name().to_string();
+                    if let Some((class, rest)) = nm.split_once('.') {
+                        if !class.is_empty()
+                            && !rest.is_empty()
+                            && class.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        {
+                            set.insert(class.to_string());
+                        }
+                    }
+                }
+            }
+            set
+        };
+        let native_mm_classes: HashSet<String> = {
+            let file = self.file.borrow();
+            let mut set = HashSet::new();
+            if let Some(ns) = file.natives.as_ref() {
+                for n in ns.iter() {
+                    let nm = n.borrow().name().to_string();
+                    if let Some((class, rest)) = nm.split_once('.') {
+                        if !class.is_empty()
+                            && !rest.is_empty()
+                            && class.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                            && !scripted_mm_classes.contains(class)
+                        {
+                            set.insert(class.to_string());
+                        }
+                    }
+                }
+            }
+            set
+        };
         let mut emitted_any = false;
         for name in enum_names.iter() {
             if name.is_empty()
@@ -3415,6 +3700,7 @@ impl SourceBuilder {
                 || typedef_names.contains(name)
                 || typeset_names.contains(name)
                 || classdef_names.contains(name)
+                || native_mm_classes.contains(name)
             {
                 continue;
             }
@@ -3503,6 +3789,16 @@ impl SourceBuilder {
 
         let natives = self.file.borrow().natives.clone().unwrap_or_default();
         let mut emitted_any = false;
+        #[derive(Clone)]
+        struct NativeProp {
+            name: String,
+            ty: String,
+            get: Option<String>,
+            set: Option<String>,
+        }
+        let mut class_order: Vec<String> = Vec::new();
+        let mut class_members: HashMap<String, Vec<String>> = HashMap::new();
+        let mut class_props: HashMap<String, Vec<NativeProp>> = HashMap::new();
         for n in natives.iter() {
             let (name, rtti, args) = {
                 let nb = n.borrow();
@@ -3512,6 +3808,116 @@ impl SourceBuilder {
                 continue;
             }
             let display = self.function_display_name(&name);
+            let dotted = name
+                .split_once('.')
+                .filter(|(c, m)| {
+                    !c.is_empty()
+                        && !m.is_empty()
+                        && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                        && m.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
+                })
+                .map(|(c, m)| (c.to_string(), m.to_string()));
+            if let (Some((class, member)), Some(rt)) = (dotted, rtti.clone()) {
+                if scripted_mm_classes.contains(&class) {
+                    continue;
+                }
+                if !class_members.contains_key(&class) {
+                    class_order.push(class.clone());
+                    class_members.insert(class.clone(), Vec::new());
+                }
+                let arg_list = args.clone().unwrap_or_default();
+                let first_is_this = arg_list
+                    .first()
+                    .and_then(|a| self.methodmap_type_name(a))
+                    .map(|t| t == class)
+                    .unwrap_or(false);
+                if let Some(prop) = member.strip_suffix(".get") {
+                    if !prop.is_empty() {
+                        let mut decl_args: Vec<String> = Vec::new();
+                        for (i, a) in arg_list.iter().enumerate() {
+                            if i == 0 && first_is_this {
+                                continue;
+                            }
+                            decl_args.push(self.build_arg_declaration(a));
+                        }
+                        let ty = self.build_type_rtti(&rt);
+                        let props = class_props.entry(class.clone()).or_default();
+                        let entry = match props.iter_mut().find(|p| p.name == prop) {
+                            Some(e) => e,
+                            None => {
+                                props.push(NativeProp {
+                                    name: prop.to_string(),
+                                    ty,
+                                    get: None,
+                                    set: None,
+                                });
+                                props.last_mut().expect("null")
+                            }
+                        };
+                        entry.get = Some(format!("public native get({});", decl_args.join(", ")));
+                        emitted_any = true;
+                        continue;
+                    }
+                }
+                if let Some(prop) = member.strip_suffix(".set") {
+                    if !prop.is_empty() {
+                        let mut decl_args: Vec<String> = Vec::new();
+                        let mut value_arg: Option<Argument> = None;
+                        for (i, a) in arg_list.iter().enumerate() {
+                            if i == 0 && first_is_this {
+                                continue;
+                            }
+                            if value_arg.is_none() {
+                                value_arg = Some(a.clone());
+                            }
+                            decl_args.push(self.build_arg_declaration(a));
+                        }
+                        let ty = value_arg
+                            .as_ref()
+                            .map(|a| self.build_type_arg(a))
+                            .unwrap_or_else(|| "int".to_string());
+                        let props = class_props.entry(class.clone()).or_default();
+                        let entry = match props.iter_mut().find(|p| p.name == prop) {
+                            Some(e) => e,
+                            None => {
+                                props.push(NativeProp {
+                                    name: prop.to_string(),
+                                    ty,
+                                    get: None,
+                                    set: None,
+                                });
+                                props.last_mut().expect("null")
+                            }
+                        };
+                        entry.set = Some(format!("public native set({});", decl_args.join(", ")));
+                        emitted_any = true;
+                        continue;
+                    }
+                }
+                let mut decl_args: Vec<String> = Vec::new();
+                let is_ctor = member == class;
+                for (i, a) in arg_list.iter().enumerate() {
+                    if i == 0 && first_is_this && !is_ctor {
+                        continue;
+                    }
+                    decl_args.push(self.build_arg_declaration(a));
+                }
+                if rt.is_variadic {
+                    decl_args.push("any ...".to_string());
+                }
+                let line = if is_ctor {
+                    format!("public native {}({});", class, decl_args.join(", "))
+                } else if first_is_this {
+                    let ret = self.build_type_rtti(&rt);
+                    format!("public native {} {}({});", ret, member, decl_args.join(", "))
+                } else {
+                    let ret = self.build_type_rtti(&rt);
+                    format!("public static native {} {}({});", ret, member, decl_args.join(", "))
+                };
+                class_members.get_mut(&class).expect("null").push(line);
+                emitted_any = true;
+                continue;
+            }
             if let Some(rt) = rtti {
                 let ret = self.build_type_rtti(&rt);
                 let mut decl_args: Vec<String> = Vec::new();
@@ -3533,6 +3939,35 @@ impl SourceBuilder {
                 self.output_line(&format!("native any {}(any ...);", display));
             }
             emitted_any = true;
+        }
+        for class in class_order.iter() {
+            let members = class_members.get(class).cloned().unwrap_or_default();
+            let props = class_props.get(class).cloned().unwrap_or_default();
+            if members.is_empty() && props.is_empty() {
+                continue;
+            }
+            self.output_line(&format!("methodmap {} < Handle", class));
+            self.output_line("{");
+            self.increase_indent();
+            for line in members.iter() {
+                self.output_line(line);
+            }
+            for p in props.iter() {
+                self.output_line(&format!("property {} {}", p.ty, p.name));
+                self.output_line("{");
+                self.increase_indent();
+                if let Some(g) = &p.get {
+                    self.output_line(g);
+                }
+                if let Some(s) = &p.set {
+                    self.output_line(s);
+                }
+                self.decrease_indent();
+                self.output_line("}");
+            }
+            self.decrease_indent();
+            self.output_line("};");
+            println!();
         }
         if emitted_any {
             println!();
@@ -3611,6 +4046,7 @@ impl SourceBuilder {
         self.declared_names.borrow_mut().clear();
         *self.function_started.borrow_mut() = false;
         self.temp_alias.borrow_mut().clear();
+        self.local_aliases.borrow_mut().clear();
         self.pending_string_locals.borrow_mut().clear();
         self.stored_string_locals.borrow_mut().clear();
         *self.spare_temp.borrow_mut() = None;
@@ -3631,6 +4067,18 @@ impl SourceBuilder {
         };
         if let Some(info) = mm_info {
             let f = f_opt.as_ref().expect("null");
+            let fargs = f.borrow().args().cloned().unwrap_or_default();
+            if let Some(first) = fargs.first() {
+                let has_this = match info.kind {
+                    MethodmapMemberKind::Method => !info.is_static,
+                    MethodmapMemberKind::PropertyGet | MethodmapMemberKind::PropertySet => true,
+                };
+                if has_this && !first.name.is_empty() {
+                    self.local_aliases
+                        .borrow_mut()
+                        .insert(first.name.clone(), "this".to_string());
+                }
+            }
             match info.kind {
                 MethodmapMemberKind::PropertyGet => {
                     let prop_type = self.build_type_function(f);

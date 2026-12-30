@@ -236,17 +236,27 @@ fn main() {
         eprintln!("{}", e);
     }
 
-    let mut i: usize = 0;
-    loop {
-        let fun = {
-            let fb = file.borrow();
-            match fb.functions.as_ref().and_then(|fs| fs.get(i)) {
-                Some(f) => f.clone(),
-                None => break,
-            }
-        };
+    let mut order: Vec<(usize, FuncRef)> = {
+        let fb = file.borrow();
+        fb.functions
+            .as_ref()
+            .map(|fs| fs.iter().enumerate().map(|(i, f)| (i, f.clone())).collect())
+            .unwrap_or_default()
+    };
+    order.sort_by(|a, b| {
+        let ka = a.1.borrow().sig.name.clone();
+        let kb = b.1.borrow().sig.name.clone();
+        let ma = ka.split_once('.').map(|(c, _)| c.to_string());
+        let mb = kb.split_once('.').map(|(c, _)| c.to_string());
+        match (ma, mb) {
+            (Some(ca), Some(cb)) => ca.cmp(&cb),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        }
+    });
+    for (i, fun) in order.into_iter() {
         if source.is_standard_include_function(&fun) {
-            i += 1;
             continue;
         }
         source.reset_for_function();
@@ -265,7 +275,6 @@ fn main() {
             }
         }
         source.end_function();
-        i += 1;
     }
     source.finish();
 
